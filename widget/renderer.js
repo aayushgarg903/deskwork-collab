@@ -12,6 +12,7 @@ async function api(route,data){
 }
 function approval(record){
   const card=document.createElement('article');
+  const id=record.id??record.run_id;
   const label=document.createElement('b');
   label.textContent=record.workflow||'Pending action';
   const target=document.createElement('p');
@@ -25,16 +26,16 @@ function approval(record){
   card.append(label,target,details);
   for(const action of ['approve','reject']){
     const button=document.createElement('button');
-    button.textContent=action==='approve'?'Approve':'Reject';
-    button.disabled=decisions.has(record.run_id);
+    button.textContent=action==='approve'?(record.type==='agent_plan'?'Approve hire':'Approve'):'Reject';
+    button.disabled=decisions.has(id);
     button.onclick=async()=>{
-      if(decisions.has(record.run_id))return;
-      decisions.add(record.run_id);
+      if(decisions.has(id))return;
+      decisions.add(id);
       card.querySelectorAll('button').forEach(item=>item.disabled=true);
-      try{await api(action,{id:record.run_id});await refresh()}
+      try{await api(action,{id,type:record.type});await refresh()}
       catch(error){$('status').textContent=error.message}
       finally{
-        decisions.delete(record.run_id);
+        decisions.delete(id);
         card.querySelectorAll('button').forEach(item=>item.disabled=false);
       }
     };
@@ -63,8 +64,8 @@ async function refresh(){
     const open=new Set([...$('approvals').children].filter(card=>card.querySelector('details')?.open).map(card=>card.dataset.id));
     $('approvals').replaceChildren(...home.approvals.map(item=>{
       const card=approval(item);
-      card.dataset.id=item.run_id;
-      card.querySelector('details').open=open.has(item.run_id);
+      card.dataset.id=item.id??item.run_id;
+      card.querySelector('details').open=open.has(card.dataset.id);
       return card;
     }));
     if(!home.approvals.length)$('approvals').textContent='Nothing pending.';

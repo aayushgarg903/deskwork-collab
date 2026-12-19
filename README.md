@@ -21,8 +21,18 @@ Open [Deskwork](http://127.0.0.1:4381/). To launch the Windows widget while Desk
 
 The MCP registry ships with a local test server and an empty environment map. Keep provider credentials outside this repository.
 
+## My AI Team
+
+Open **AI Team → + Hire Agent** or ask Jerry to “Plan a clinic website from a business listing”.
+Builder drafts a local plan using enabled agents, saved workflows and connected MCP tools.
+If Ollama is unavailable or its plan is incomplete, explicit planning requests use a local catalog outline.
+Review the exact proposal in AI Team, Home, Jerry or the widget. Approval registers the specialist
+with no tool access. No scripts, commands or proposed steps execute. Reject stale plans and draft again.
+Planning counts track drafts by the author, including drafts that were later rejected.
+Use **View trace** to inspect the decision.
+
 ## Verification
 
-Run the eight checks against an isolated database with the local model available on port 11434.
+Run the nine checks against an isolated database with the local model available on port 11434.
 
     node scripts/verify_deskwork.js

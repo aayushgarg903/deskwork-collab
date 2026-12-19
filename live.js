@@ -117,7 +117,7 @@ builder=function(w){
   for(const item of previousWorkflows()){
     contextPicker.add(new Option(item.name+' · '+item.root,item.id));
   }
-  contextPicker.value=w?.id||selected||'';
+  contextPicker.value=w?.id||(typeof selected==='string'?selected:'');
   el('heading').textContent=w?'Edit workflow':'New workflow';
   promptBox.placeholder='Do the same for all videos in this folder every day at 8 pm';
   chat.open=true;
@@ -217,6 +217,7 @@ async function updateAI(){
 ask=function(){
   if(document.querySelector('dialog[open]'))return;
   aiPanel.showModal();
+  syncTeam().catch(error=>{hireInbox.textContent=error.message});
   updateAI();
   el('question').focus();
 };
@@ -297,7 +298,10 @@ el('localChat').onsubmit=async event=>{
     details.innerHTML='<summary>How Jerry did this</summary><section></section>';
     details.ontoggle=()=>{if(details.open)showTrace(details.querySelector('section'),result.trace_id)};
     response.append(details);
-    if(result.pending_approval){
+    if(result.pending_approval?.type==='agent_plan'){
+      await syncTeam();
+      hireInbox.scrollIntoView({block:'nearest'});
+    }else if(result.pending_approval){
       const {run_id,destination,preview}=result.pending_approval;
       const card=document.createElement('section');
       card.innerHTML='<h3>Approval required</h3><p>'+esc(destination)+'</p><pre>'+esc(preview)+'</pre>';
@@ -531,3 +535,103 @@ render=function(){
     box.append(card,toggle);
   }
 };
+
+// Use a separate selection so no workflow ID can shadow the team view.
+const teamSelection=Symbol('team');
+let teamData={agents:[],pending:[],history:[]},teamRequest=0;
+const hireInbox=document.createElement('section');
+el('localChat').before(hireInbox);
+function inspectPlan(id){
+  inspector.showModal();
+  showTrace(inspector.querySelector('section'),id);
+}
+function hireCard(record){
+  const card=document.createElement('article');
+  card.className='hireCard';
+  const plan=JSON.parse(record.preview);
+  const steps=plan.steps.map(step=>'<li>'+esc(step.task)+' · <small>'+
+    esc(step.resource?.name||'Needs review')+'</small></li>').join('');
+  card.innerHTML='<small>CEO approval · Registration only</small><h3>'+esc(record.workflow)+'</h3>'+
+    '<p>'+esc(plan.specialist.role)+'</p><ol>'+steps+'</ol><p>'+esc(record.destination)+'</p><details><summary>Review exact plan and permissions</summary><pre>'+
+    esc(record.preview)+'</pre></details>';
+  for(const action of ['approve','reject']){
+    const button=actionButton(action==='approve'?'Approve hire':'Reject',async()=>{
+      try{await api(action,{id:record.id,type:record.type})}
+      finally{await syncTeam()}
+    });
+    if(action==='approve')button.className='accent';
+    card.append(button);
+  }
+  card.append(actionButton('Trace',()=>inspectPlan(record.id)));
+  return card;
+}
+function renderTeam(){
+  el('crumb').textContent='My AI Team';
+  const root=el('view');
+  root.innerHTML='<div class="row"><div><small>LOCAL WORKSPACE</small><h1>My AI Team</h1></div>'+
+    '<button class="accent" id="hireAgent">+ Hire Agent</button></div>'+
+    '<p>Planning only · Specialists cannot run commands or write files.</p>'+
+    '<section class="teamGrid"></section><h2 class="section">Pending hires</h2><section id="hireQueue"></section>'+
+    '<h2 class="section">Recent delegations</h2><section id="teamHistory" class="surface"></section>';
+  el('hireAgent').onclick=()=>el('hireDialog').showModal();
+  for(const agent of teamData.agents){
+    const card=document.createElement('article');
+    const enabled=agent.status==='enabled';
+    card.innerHTML='<div class="row"><h3>'+esc(agent.name)+'</h3></div><p>'+esc(agent.role)+'</p>'+
+      '<small>'+agent.runs+' planning runs</small><p>Tools · '+esc(agent.tools.join(', ')||'None')+'</p>';
+    const toggle=actionButton(enabled?'On':'Off',async()=>{
+      await api('agents/enabled',{id:agent.id,enabled:!enabled});
+      await syncTeam();
+    });
+    toggle.setAttribute('role','switch');
+    toggle.setAttribute('aria-label',agent.name+' enabled');
+    toggle.setAttribute('aria-checked',String(enabled));
+    card.querySelector('.row').append(toggle);
+    root.querySelector('.teamGrid').append(card);
+  }
+  el('hireQueue').replaceChildren(...teamData.pending.map(hireCard));
+  if(!teamData.pending.length)el('hireQueue').textContent='No pending hire requests.';
+  for(const item of teamData.history){
+    const button=actionButton(item.name+' · '+item.status+' · View trace',()=>inspectPlan(item.id));
+    button.className='entry';
+    el('teamHistory').append(button);
+  }
+  if(!teamData.history.length)el('teamHistory').textContent='No planning runs yet.';
+}
+const renderWorkspace=render;
+render=function(){
+  renderWorkspace();
+  el('teamTab').setAttribute('aria-current',selected===teamSelection?'page':'false');
+  if(selected===teamSelection)renderTeam();
+  else if(!selected && teamData.pending.length){
+    el('review').querySelector(':scope > p')?.remove();
+    el('review').prepend(...teamData.pending.map(hireCard));
+  }
+};
+async function syncTeam(){
+  const request=++teamRequest;
+  const data=await api('agents');
+  if(request!==teamRequest||JSON.stringify(data)===JSON.stringify(teamData))return;
+  teamData=data;
+  hireInbox.replaceChildren(...data.pending.map(hireCard));
+  if(!selected||selected===teamSelection)render();
+}
+el('teamTab').onclick=()=>{
+  go(teamSelection);
+  syncTeam().catch(error=>alert(error.message));
+};
+el('hireForm').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget,button=form.querySelector('.accent');
+  button.disabled=true;
+  try{
+    const result=await api('agents/draft',Object.fromEntries(new FormData(form)));
+    if(!result.pending_approval)throw Error(result.text);
+    form.reset();
+    el('hireDialog').close();
+    await syncTeam();
+  }catch(error){alert(error.message)}
+  finally{button.disabled=false}
+};
+syncTeam().catch(error=>console.error(error));
+setInterval(()=>syncTeam().catch(()=>{}),4000);

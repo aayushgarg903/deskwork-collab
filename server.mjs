@@ -1,7 +1,8 @@
+import {createTeam} from './src/team.mjs';
 import nightShift from './src/nightShift.js';
 import McpManager from './src/mcpManager.js';
 import {draftWorkflow} from './planner.mjs';
-import {enqueue,localStatus,askLocal,routeCommand,summarizeDigest} from './engine.mjs';
+import {enqueue,localStatus,askLocal,routeCommand,summarizeDigest,generatePlan} from './engine.mjs';
 import {processReels,unprocessedReels} from './reels.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -86,16 +87,31 @@ function commandContext(){
      FROM runs ORDER BY time DESC,rowid DESC LIMIT 5`).all()
  };
 }
-async function command(message){
+const team=createTeam(db,{mcp,storeTrace,readTrace,generate:generatePlan});
+async function command(message,manual=null){
  if(typeof message!=='string'||!message.trim()||message.length>1600)throw Error('Enter a command of up to 1,600 characters.');
  const trace={id:randomUUID(),trigger:{type:'jerry_command',timestamp:Date.now()},boss_decision:{},tool_calls:[],
    permission_check:'auto_approved',result:{}};
  const finish=(status,summary)=>{trace.result={status,summary:summarize(summary),duration_ms:Date.now()-trace.trigger.timestamp};storeTrace(trace)};
  try{
+   if(manual || /^(?:hire\b|(?:draft|make|create) (?:a )?plan\b|plan\b)/i.test(message.trim()))
+     return await team.draft(message,trace,manual);
    const context=commandContext();
-   const route=await routeCommand(message,context);
+   const complex=/^(build|scrape|design|develop|research|generate)\b/i.test(message.trim());
+   let route;
+   try{
+     route=await routeCommand(message,context);
+     trace.tool_calls.push({tool:'ollama.route',arguments:{workflow_count:context.workflows.length,run_count:context.recent_runs.length},output:route.intent});
+   }
+   catch(error){
+     if(complex)
+       return await team.draft(message,trace);
+     if(/^(list|show) (my )?(saved )?workflows\b/i.test(message.trim()))
+       route={intent:'answer_question',text:context.workflows.map(w=>w.name).join(', ')||'No saved workflows.',reason:'SQLite fallback'};
+     else throw error;
+   }
    trace.boss_decision={intent:route.intent,workflow_id:route.workflow_id,reason:summarize(route.reason)};
-   trace.tool_calls.push({tool:'ollama.route',arguments:{workflow_count:context.workflows.length,run_count:context.recent_runs.length},output:route.intent});
+   if(route.intent==='draft_plan'||(complex && route.intent==='clarify'))return await team.draft(message,trace);
    if(route.intent==='run_workflow'){
      const w=all().find(item=>item.id===route.workflow_id);
      if(!w)throw Error('Choose a saved workflow to run.');
@@ -115,6 +131,7 @@ async function command(message){
    }
    const draft=route.intent==='draft_workflow'?await draftWorkflow({prompt:message},all()):null;
    if(draft)trace.tool_calls.push({tool:'workflow.draft',arguments:{prompt:message},output:draft.supported?'Draft ready':draft.reason});
+   if(draft && !draft.supported)return await team.draft(message,trace);
    const text=draft?(draft.supported?'Draft ready for review.':draft.reason):route.text;
    finish('Completed',text);
    return {intent:route.intent,text,trace_id:trace.id,draft};
@@ -296,6 +313,7 @@ http.createServer(async(req,res)=>{try{
  if(req.method==='GET'&&req.url==='/widget')return send('text/html; charset=utf-8',fs.readFileSync(path.join(here,'widget','index.html')));
  if(req.method==='GET'&&req.url==='/widget/icon.png')return send('image/png',fs.readFileSync(path.join(here,'widget','deskwork.png')));
  if(req.method==='GET'&&req.url==='/widget/renderer.js')return send('application/javascript; charset=utf-8',fs.readFileSync(path.join(here,'widget','renderer.js')));
+ if(req.method==='GET'&&req.url==='/api/agents')return send('application/json',JSON.stringify(team.state()));
  if(req.method==='GET'&&req.url==='/api/home'){
    const now=new Date();
    const midnight=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
@@ -310,7 +328,7 @@ http.createServer(async(req,res)=>{try{
      approvals:db.prepare(`SELECT p.run_id,p.destination,p.preview,
        json_extract(w.config,'$.name') AS workflow FROM pending_approval p
        JOIN runs r ON p.run_id=r.id JOIN workflows w ON w.id=r.wid
-       WHERE p.status='pending' ORDER BY r.time DESC`).all()}));
+       WHERE p.status='pending' ORDER BY r.time DESC`).all().concat(team.pending())}));
  }
  if(req.method==='GET'&&req.url==='/api/state')return send('application/json',JSON.stringify(state()));
  if(req.method!=='POST'||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json')throw Error('Invalid request');
@@ -325,6 +343,11 @@ http.createServer(async(req,res)=>{try{
    return send('application/json',JSON.stringify({enabled:b.enabled}));
  }
  if(req.url==='/api/mcp/reload')return send('application/json',JSON.stringify(await reloadMcp()));
+ if(req.url==='/api/agents/enabled')return send('application/json',JSON.stringify(team.toggle(b)));
+ if(req.url==='/api/agents/draft'){
+   if(typeof b.name!=='string'||!b.name.trim()||typeof b.role!=='string'||!b.role.trim())throw Error('Name and role required.');
+   return send('application/json',JSON.stringify(await command(b.role.trim(),{name:b.name.trim(),role:b.role.trim()})));
+ }
  if(req.url==='/api/jerry/command')return send('application/json',JSON.stringify(await command(b.message)));
  if(req.url==='/api/workflows/draft'){
    const saved=state().reverse().sort((a,b)=>(b.lastMs||0)-(a.lastMs||0));
@@ -340,7 +363,14 @@ http.createServer(async(req,res)=>{try{
  else if(req.url==='/api/delete')deleteWorkflow(id);
  else if(req.url==='/api/end-task')endTask(id,b.runId);
  else if(req.url==='/api/run'){const w=all().find(w=>w.id===id);if(!w)throw Error('Unknown workflow');execute(w,'Manual')}
- else if(req.url==='/api/approve'||req.url==='/api/reject')await decide(id,req.url.endsWith('approve'));else throw Error('Unknown endpoint');
+ else if(req.url==='/api/approve'||req.url==='/api/reject'){
+   if(b.type==='agent_plan'){
+     if(Object.keys(b).some(k=>!['type','id'].includes(k)))throw Error('Agent plans are immutable.');
+     return send('application/json',JSON.stringify(team.decide(id,req.url.endsWith('approve'))));
+   }
+   if(b.type!==undefined)throw Error('Unknown approval type.');
+   await decide(id,req.url.endsWith('approve'));
+ }else throw Error('Unknown endpoint');
  send('application/json',JSON.stringify({id}))
  }catch(e){res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({error:e.message}))}
 }).listen(port,'127.0.0.1',()=>{process.send?.({ready:true});void localStatus();void reloadMcp();console.log('Deskwork: http://'+host)});

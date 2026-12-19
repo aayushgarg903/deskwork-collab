@@ -17,6 +17,8 @@ const {DatabaseSync} = require('node:sqlite');
 const app = path.resolve(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deskwork-verify-'));
 const data = path.join(root,'data');
+// Keep the Windows runtime lookup isolated on hosts without LOCALAPPDATA.
+process.env.LOCALAPPDATA ||= root;
 const ollama = 'http://localhost:11434';
 const model = 'qwen3-vl:2b';
 let service, runtime, db, base, failures=0;
@@ -76,8 +78,19 @@ async function startApp(){
     env:{...process.env, DESKWORK_DATA:data,DESKWORK_PORT:String(port),
          DESKWORK_OLLAMA_PORT:'11434',DESKWORK_EXTERNAL_OLLAMA:'1'}
   }));
-  const [event]=await once(service,'message',{signal:AbortSignal.timeout(15000)});
-  assert(event.ready);
+  // A pending Promise alone cannot keep Node alive after the child exits.
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>finish(Error('Backend readiness timed out')),15000);
+    const exited=(code,signal)=>finish(Error('Backend exited before readiness: '+(signal||'code '+code)));
+    const ready=event=>finish(event?.ready===true?null:Error('Invalid backend readiness signal'));
+    function finish(error){
+      clearTimeout(timer);
+      service.off('exit',exited).off('message',ready).off('error',finish);
+      if(error)reject(error);
+      else resolve();
+    }
+    service.once('exit',exited).once('message',ready).once('error',finish);
+  });
   assert.deepEqual(await api('state'),[]);
   db=new DatabaseSync(path.join(data,'workspace.sqlite'),{readOnly:true});
 }
@@ -288,6 +301,73 @@ async function main(){
     assert.equal((await api('automations/stats')).minutes,10);
     await api('delete',{id:first.id});
     await api('delete',{id:second.id});
+  });
+  await test('My AI Team · draft, immutable preview, decision and delegation trace',async()=>{
+    const before=await api('state');
+    const initial=await api('agents');
+    assert.deepEqual(initial.agents.map(a=>a.id),['agent_builder']);
+    const runs=db.prepare('SELECT count(*) AS n FROM runs');
+    const count=runs.get().n;
+    const result=await api('jerry/command',{message:'Plan a clinic website from a business listing'});
+    assert.equal(result.intent,'draft_plan');
+    const request=result.pending_approval;
+    const decision={id:request.id,type:'agent_plan'};
+    assert.equal(request.type,decision.type);
+    assert.equal(request.status,'pending');
+    const plan=JSON.parse(request.preview);
+    assert.equal(plan.builder.id,'agent_builder');
+    assert(plan.steps.length>=2);
+    assert.deepEqual(plan.files,[]);
+    assert.deepEqual(plan.commands,[]);
+    assert.deepEqual(plan.specialist.allowed_tools,[]);
+    assert.equal(plan.specialist.script_path,null);
+    assert.deepEqual((await api('home')).approvals.find(a=>a.id===decision.id),request);
+    const lookup=db.prepare('SELECT * FROM agents WHERE id=?');
+    assert.equal(lookup.get(plan.specialist.id),undefined);
+    assert.equal((await api('traces/'+decision.id)).permission_check,'paused_for_approval');
+    await assert.rejects(api('approve',{...decision,preview:'modified'}),/immutable/);
+    await assert.rejects(api('approve',{id:decision.id}),/resolved/);
+    const toggle=enabled=>api('agents/enabled',{id:'agent_builder',enabled});
+    await toggle(false);
+    await assert.rejects(api('approve',decision),/disabled/);
+    assert.equal((await api('jerry/command',{message:'Hire a planner'})).intent,'clarify');
+    await toggle(true);
+    assert.equal(lookup.get(plan.specialist.id),undefined);
+    await api('approve',decision);
+    const saved=lookup.get(plan.specialist.id);
+    assert.equal(saved.name,plan.specialist.name);
+    assert.equal(saved.role,plan.specialist.role);
+    assert.equal(saved.system_prompt,plan.specialist.system_prompt);
+    assert.equal(saved.script_path,null);
+    assert.deepEqual(JSON.parse(saved.allowed_tools_json),[]);
+    await assert.rejects(api('approve',decision),/resolved/);
+    await assert.rejects(api('reject',decision),/resolved/);
+    const trace=await api('traces/'+decision.id);
+    assert.equal(trace.trigger.type,'jerry_command');
+    assert.equal(trace.boss_decision.agent_id,'agent_builder');
+    assert.equal(trace.permission_check,'approved_by_user');
+    assert.equal(trace.tool_calls.at(-1).tool,'agent.register');
+    assert.equal(trace.result.status,'Registered');
+    const other=await api('agents/draft',{name:'Reviewer',role:'Review the increment tool'});
+    const rejected=other.pending_approval;
+    const rejectedPlan=JSON.parse(rejected.preview);
+    assert(rejectedPlan.steps.some(s=>s.resource?.id==='mcp:deskwork-test:increment'));
+    await api('reject',{type:rejected.type,id:rejected.id});
+    await assert.rejects(api('approve',{type:rejected.type,id:rejected.id}),/resolved/);
+    assert.equal(lookup.get(rejectedPlan.specialist.id),undefined);
+    const after=await api('agents');
+    assert.equal(after.pending.length,0);
+    assert.equal(after.agents.find(a=>a.id==='agent_builder').runs,2);
+    const source=await create(fixture('team'));
+    const stale=(await api('agents/draft',{name:'Catalog',role:'Review inventory'})).pending_approval;
+    assert(JSON.parse(stale.preview).steps.some(s=>s.resource?.id===source.id));
+    await api('save',{...source,name:'Updated source'});
+    const staleDecision={type:stale.type,id:stale.id};
+    await assert.rejects(api('approve',staleDecision),/changed/);
+    await api('reject',staleDecision);
+    await api('delete',{id:source.id});
+    assert.equal(runs.get().n,count);
+    assert.deepEqual(await api('state'),before);
   });
   for(const table of ['workflows','runs','pending_approval']){
     if(!failures)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);
