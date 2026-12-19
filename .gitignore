@@ -26,3 +26,9 @@ __pycache__/
 *.py[cod]
 .DS_Store
 Thumbs.db
+
+# Local client output and approved custom scripts
+/clients/
+/workers/custom/*.py
+/workers/custom/*.js
+!/workers/custom/gmaps_scraper.py

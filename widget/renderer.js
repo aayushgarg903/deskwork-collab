@@ -23,16 +23,21 @@ function approval(record){
   const preview=document.createElement('pre');
   preview.textContent=record.preview;
   details.append(summary,preview);
-  card.append(label,target,details);
+  const worker=record.type==='create_worker'||record.type==='run_worker';
+  card.append(label,target,worker?preview:details);
   for(const action of ['approve','reject']){
     const button=document.createElement('button');
-    button.textContent=action==='approve'?(record.type==='agent_plan'?'Approve hire':'Approve'):'Reject';
+    button.textContent=action==='approve'?(record.type==='agent_plan'?'Approve hire':worker?(record.type==='create_worker'?'Approve creation':'Approve run'):'Approve'):'Reject';
     button.disabled=decisions.has(id);
     button.onclick=async()=>{
       if(decisions.has(id))return;
       decisions.add(id);
       card.querySelectorAll('button').forEach(item=>item.disabled=true);
-      try{await api(action,{id,type:record.type});await refresh()}
+      try{
+        const result=await api(action,{id,type:record.type});
+        await refresh();
+        if(result.status==='failed')$('status').textContent=result.error+' See AI Team trace.';
+      }
       catch(error){$('status').textContent=error.message}
       finally{
         decisions.delete(id);
@@ -65,7 +70,7 @@ async function refresh(){
     $('approvals').replaceChildren(...home.approvals.map(item=>{
       const card=approval(item);
       card.dataset.id=item.id??item.run_id;
-      card.querySelector('details').open=open.has(card.dataset.id);
+      if(card.querySelector('details'))card.querySelector('details').open=open.has(card.dataset.id);
       return card;
     }));
     if(!home.approvals.length)$('approvals').textContent='Nothing pending.';

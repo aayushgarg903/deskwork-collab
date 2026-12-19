@@ -31,8 +31,51 @@ with no tool access. No scripts, commands or proposed steps execute. Reject stal
 Planning counts track drafts by the author, including drafts that were later rejected.
 Use **View trace** to inspect the decision.
 
+## Secure Builder execution
+
+On Windows the runner requires **WSL 2** with a trusted default Linux distribution.
+Use a current Debian distribution with unprivileged user namespaces available.
+Install the local sandbox tools inside Linux (including WSL). The Linux host
+uses the running Node binary. WSL uses its own /usr/bin/node and /usr/bin/python3.
+
+    sudo apt install bubblewrap util-linux coreutils python3 nodejs
+
+Bubblewrap must support --disable-userns and --ro-bind-data. If user namespaces
+or the sandbox tools are unavailable, execution fails closed. Do not disable
+host security controls. The dashboard and script review work without WSL.
+
+1. Hire or enable a specialist. In **AI Team → Worker request**, select Builder
+   and supply a short goal for local Ollama or paste exact Python or Node source.
+   Use a new lowercase path such as `workers/custom/summary.py`.
+2. Review the absolute path, digest and full source. Approve creation once.
+   Only new files can be created. No script runs at this stage.
+3. Open another request for the same specialist and choose **Request one run**.
+   Custom workers accept `[]`, `["--dry-run"]`, or `["--label","Clinic"]`
+   with optional trailing `"--dry-run"`. The worker should print its result.
+   Review the arguments, source and destination and approve separately.
+4. For the bundled `workers/custom/gmaps_scraper.py`, select a fresh output
+   such as `clients/preview` and pass the following JSON array.
+
+       ["https://www.google.com/maps/place/Example+Clinic","clients/preview","--dry-run"]
+
+The bundled collector supports only offline validation in the dashboard. The
+standalone live collection and browser modes are outside this permission.
+Dry runs leave client files untouched. For other successful runs, the backend
+exclusively creates `clients/<slug>/result.txt` from stdout. Direct host writes
+and general workflow-folder exports are unavailable. The sandbox has no network
+connection, host workspace mount or inherited application credentials. It
+receives the reviewed bytes over stdin, runs with read-only runtime libraries
+and limits CPU, address space, elapsed time (60 seconds) and combined output
+(64 KiB). Use **Recent delegations → View trace** to inspect stdout and stderr.
+
+Trust the OS, installed runtimes, WSL distribution and Deskwork workspace owner.
+Keep workspace directories private and avoid sharing them with concurrent local
+writers. Approval is local to this dashboard. It does not authenticate other
+users of the same Windows session. Review generated code and avoid secrets in
+scripts, arguments or results because the local database retains them.
+
 ## Verification
 
-Run the nine checks against an isolated database with the local model available on port 11434.
+Run the ten checks against an isolated database with the local model available on port 11434.
 
     node scripts/verify_deskwork.js

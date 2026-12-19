@@ -1,8 +1,9 @@
+import {createWorkers} from './src/workers.mjs';
 import {createTeam} from './src/team.mjs';
 import nightShift from './src/nightShift.js';
 import McpManager from './src/mcpManager.js';
 import {draftWorkflow} from './planner.mjs';
-import {enqueue,localStatus,askLocal,routeCommand,summarizeDigest,generatePlan} from './engine.mjs';
+import {enqueue,localStatus,askLocal,routeCommand,summarizeDigest,generatePlan,generateWorker} from './engine.mjs';
 import {processReels,unprocessedReels} from './reels.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -88,6 +89,13 @@ function commandContext(){
  };
 }
 const team=createTeam(db,{mcp,storeTrace,readTrace,generate:generatePlan});
+const workers=createWorkers(db,{workspace:process.env.DESKWORK_WORKSPACE||here,storeTrace,readTrace,generate:generateWorker});
+function teamState(){
+ const state=team.state();
+ state.pending.push(...workers.pending());
+ state.history=state.history.concat(workers.history()).sort((a,b)=>b.created_at-a.created_at).slice(0,30);
+ return state;
+}
 async function command(message,manual=null){
  if(typeof message!=='string'||!message.trim()||message.length>1600)throw Error('Enter a command of up to 1,600 characters.');
  const trace={id:randomUUID(),trigger:{type:'jerry_command',timestamp:Date.now()},boss_decision:{},tool_calls:[],
@@ -321,7 +329,7 @@ http.createServer(async(req,res)=>{try{
  if(req.method==='GET'&&req.url==='/widget')return send('text/html; charset=utf-8',fs.readFileSync(path.join(here,'widget','index.html')));
  if(req.method==='GET'&&req.url==='/widget/icon.png')return send('image/png',fs.readFileSync(path.join(here,'widget','deskwork.png')));
  if(req.method==='GET'&&req.url==='/widget/renderer.js')return send('application/javascript; charset=utf-8',fs.readFileSync(path.join(here,'widget','renderer.js')));
- if(req.method==='GET'&&req.url==='/api/agents')return send('application/json',JSON.stringify(team.state()));
+ if(req.method==='GET'&&req.url==='/api/agents')return send('application/json',JSON.stringify(teamState()));
  if(req.method==='GET'&&req.url==='/api/home'){
    const now=new Date();
    const midnight=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
@@ -336,7 +344,7 @@ http.createServer(async(req,res)=>{try{
      approvals:db.prepare(`SELECT p.run_id,p.destination,p.preview,
        json_extract(w.config,'$.name') AS workflow FROM pending_approval p
        JOIN runs r ON p.run_id=r.id JOIN workflows w ON w.id=r.wid
-       WHERE p.status='pending' ORDER BY r.time DESC`).all().concat(team.pending())}));
+       WHERE p.status='pending' ORDER BY r.time DESC`).all().concat(team.pending(),workers.pending())}));
  }
  if(req.method==='GET'&&req.url==='/api/state')return send('application/json',JSON.stringify(state()));
  if(req.method!=='POST'){
@@ -345,7 +353,10 @@ http.createServer(async(req,res)=>{try{
  }
  const mediaType=req.headers['content-type']?.split(';',1)[0].trim().toLowerCase();
  if(req.headers.origin!=='http://'+host||mediaType!=='application/json')throw Error('Invalid request');
- let raw='';for await(const part of req){raw+=part;if(raw.length>16384)throw Error('Request too large')}const b=JSON.parse(raw);
+ const workerType=({'/api/workers/create':'create_worker','/api/workers/run':'run_worker'})[req.url];
+ req.setEncoding('utf8');
+ let raw='';for await(const part of req){raw+=part;if(raw.length>(workerType==='create_worker'?140000:16384))throw Error('Request too large')}const b=JSON.parse(raw);
+ if(workerType)return send('application/json',JSON.stringify(await workers.propose(workerType,b)));
  if(req.url==='/api/digest/generate')return send('application/json',JSON.stringify(await night.generate()));
  if(req.url==='/api/opportunities/scan')return send('application/json',JSON.stringify(night.scan()));
  const opportunityRoute=req.url.match(/^\/api\/opportunities\/([a-f0-9]+)\/action$/);
@@ -377,6 +388,10 @@ http.createServer(async(req,res)=>{try{
  else if(req.url==='/api/end-task')endTask(id,b.runId);
  else if(req.url==='/api/run'){const w=all().find(w=>w.id===id);if(!w)throw Error('Unknown workflow');execute(w,'Manual')}
  else if(req.url==='/api/approve'||req.url==='/api/reject'){
+   if(b.type==='create_worker'||b.type==='run_worker'){
+     if(Object.keys(b).some(k=>!['type','id'].includes(k)))throw Error('Worker requests are immutable.');
+     return send('application/json',JSON.stringify(await workers.decide(b,req.url.endsWith('approve'))));
+   }
    if(b.type==='agent_plan'){
      if(Object.keys(b).some(k=>!['type','id'].includes(k)))throw Error('Agent plans are immutable.');
      return send('application/json',JSON.stringify(team.decide(id,req.url.endsWith('approve'))));

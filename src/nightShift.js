@@ -12,7 +12,7 @@ module.exports=function nightShift(db,{summarize,workflows,execute,unprocessed})
     "CREATE TABLE IF NOT EXISTS opportunities(id TEXT PRIMARY KEY,title TEXT,reason TEXT,suggested_workflow_id TEXT,draft_payload_json TEXT,estimated_minutes_saved INTEGER,status TEXT CHECK(status IN ('pending','executed','dismissed')),created_at INTEGER,resolved_at INTEGER);"+
     'CREATE TABLE IF NOT EXISTS night_shift_days(day TEXT PRIMARY KEY);'
   );
-  const pending=()=>db.prepare("SELECT count(*) + (SELECT count(*) FROM agent_plans WHERE status='pending') AS count FROM pending_approval WHERE status='pending'").get().count;
+  const pending=()=>db.prepare("SELECT count(*) + (SELECT count(*) FROM worker_approvals WHERE status='pending') + (SELECT count(*) FROM agent_plans WHERE status='pending') AS count FROM pending_approval WHERE status='pending'").get().count;
   const latest=()=>{
     const row=db.prepare('SELECT * FROM overnight_digests ORDER BY created_at DESC LIMIT 1').get();
     return {digest:row?{...row,bullets:JSON.parse(row.summary_bullets_json)}:null,pending:pending()};

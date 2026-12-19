@@ -17,6 +17,10 @@ const {DatabaseSync} = require('node:sqlite');
 const app = path.resolve(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deskwork-verify-'));
 const data = path.join(root,'data');
+const workspace=fs.realpathSync.native(root);
+const workerFolder=path.join(workspace,'workers','custom');
+fs.mkdirSync(workerFolder,{recursive:true});
+fs.copyFileSync(path.join(app,'workers','custom','gmaps_scraper.py'),path.join(workerFolder,'gmaps_scraper.py'));
 // Keep the Windows runtime lookup isolated on hosts without LOCALAPPDATA.
 process.env.LOCALAPPDATA ||= root;
 const ollama = 'http://localhost:11434';
@@ -90,7 +94,7 @@ async function startApp(){
   service=supervise(fork(path.join(app,'server.mjs'),[],{
     cwd:app,windowsHide:true,stdio:['ignore','ignore','pipe','ipc'],
     execArgv:[...process.execArgv,'--require',malformedPlanFixture],
-    env:{...process.env, DESKWORK_DATA:data,DESKWORK_PORT:String(port),
+    env:{...process.env, DESKWORK_DATA:data,DESKWORK_WORKSPACE:workspace,DESKWORK_PORT:String(port),
          DESKWORK_OLLAMA_PORT:'11434',DESKWORK_EXTERNAL_OLLAMA:'1'}
   }));
   // A pending Promise alone cannot keep Node alive after the child exits.
@@ -389,6 +393,93 @@ async function main(){
     await api('delete',{id:source.id});
     assert.equal(runs.get().n,count);
     assert.deepEqual(await api('state'),before);
+  });
+  await test('Worker approvals · containment, exact create, sandbox, trace and replay',async()=>{
+    const {specialistTitle}=await import('../src/team.mjs');
+    assert.equal(specialistTitle(malformedPlanPrompt),'Dental Clinic Website Specialist');
+    const hire=(await api('agents/draft',{name:'Worker Tester',role:'Review local output'})).pending_approval;
+    const decision=({id,type})=>({id,type});
+    await api('approve',decision(hire));
+    const agent_id=JSON.parse(hire.preview).specialist.id;
+    const script='workers/custom/verification.js';
+    const source=[
+      "const fs=require('node:fs');",
+      "if(process.env.DESKWORK_DATA || fs.existsSync('/etc/passwd'))process.exit(2);",
+      "const wrote=(()=>{try{fs.writeFileSync('/clients/escape','bad');return true}catch{return false}})();",
+      "if(wrote)process.exit(3);",
+      "console.error('isolated');console.log('verified');"
+    ].join('\n');
+    const create={agent_id,script,source};
+    const file=path.join(workspace,script);
+    const output='clients/verification';
+    for(const invalid of ['../outside.py','workers/custom/../escape.py','workers/custom/CON.js','C:\\escape.py']){
+      await assert.rejects(api('workers/create',{...create,script:invalid}),/path/);
+    }
+    const proposal=(await api('workers/create',create)).pending_approval;
+    assert.equal(proposal.type,'create_worker');
+    assert.equal(proposal.destination,file);
+    assert(proposal.preview.endsWith(source));
+    assert(!fs.existsSync(file));
+    await assert.rejects(api('approve',{...decision(proposal),source:'changed'}),/immutable/);
+    assert(!fs.existsSync(file));
+    await api('approve',decision(proposal));
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    await assert.rejects(api('approve',decision(proposal)),/resolved/);
+    await assert.rejects(api('workers/create',create),/exists/);
+    const run={agent_id,script,output,args:[]};
+    await assert.rejects(api('workers/run',{...run,output:'clients/../outside'}),/output/);
+    await assert.rejects(api('workers/run',{...run,args:['--eval','unsafe']}),/arguments/);
+    const stale=(await api('workers/run',run)).pending_approval;
+    fs.appendFileSync(file,'\n');
+    await assert.rejects(api('approve',decision(stale)),/changed/);
+    await api('reject',decision(stale));
+    fs.writeFileSync(file,source);
+    const custom=(await api('workers/run',run)).pending_approval;
+    const dest=path.join(workspace,output,'result.txt');
+    assert(!fs.existsSync(dest));
+    const executed=await api('approve',decision(custom));
+    const customTrace=await api('traces/'+custom.id);
+    assert.equal(executed.status,'completed',JSON.stringify(customTrace.tool_calls));
+    assert.equal(fs.readFileSync(dest,'utf8'),'verified\n');
+    assert.equal(customTrace.tool_calls[0].output.stderr,'isolated\n');
+    await assert.rejects(api('workers/run',run),/exists/);
+    const rejected=(await api('workers/create',{...create,script:'workers/custom/reject.py',source:'print(1)'})).pending_approval;
+    await api('reject',decision(rejected));
+    await assert.rejects(api('approve',decision(rejected)),/resolved/);
+    assert(!fs.existsSync(rejected.destination));
+    const url='https://www.google.com/maps/place/Verification+Clinic';
+    const dry='clients/dry-test';
+    const request=(await api('workers/run',{agent_id,script:'workers/custom/gmaps_scraper.py',
+      output:dry,args:[url,dry,'--dry-run']})).pending_approval;
+    assert.equal(request.type,'run_worker');
+    assert((await api('home')).approvals.some(a=>a.id===request.id));
+    assert.deepEqual((await api('traces/'+request.id)).tool_calls,[]);
+    const attempts=await Promise.allSettled([api('approve',decision(request)),api('approve',decision(request))]);
+    assert.equal(attempts.filter(a=>a.status==='fulfilled').length,1);
+    const trace=await api('traces/'+request.id);
+    assert.equal(trace.trigger.type,'worker_request');
+    assert.equal(trace.boss_decision.intent,'run_worker');
+    assert.equal(trace.permission_check,'approved_by_user');
+    assert.equal(trace.result.status,'completed',JSON.stringify(trace.tool_calls));
+    assert.equal(trace.tool_calls.length,1);
+    const {stdout,stderr,code}=trace.tool_calls[0].output;
+    assert.equal(code,0,stderr);
+    const result=JSON.parse(stdout);
+    assert.equal(result.status,'dry_run');
+    assert.equal(result.network,false);
+    assert.equal(result.files_written,false);
+    assert(!fs.existsSync(path.join(workspace,dry)));
+    await assert.rejects(api('approve',decision(request)),/resolved/);
+    const link=path.join(workspace,'clients','alias');
+    fs.symlinkSync(root,link,'junction');
+    await assert.rejects(api('workers/run',{...run,output:'clients/alias'}),/Unsafe/);
+    fs.unlinkSync(link);
+    const folder=path.join(workspace,'workers','custom');
+    fs.renameSync(folder,folder+'-original');
+    fs.symlinkSync(root,folder,'junction');
+    await assert.rejects(api('workers/create',create),/Unsafe/);
+    fs.unlinkSync(folder);
+    fs.renameSync(folder+'-original',folder);
   });
   for(const table of ['workflows','runs','pending_approval']){
     if(!failures)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);

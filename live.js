@@ -557,6 +557,7 @@ function inspectPlan(id){
   showTrace(inspector.querySelector('section'),id);
 }
 function hireCard(record){
+  if(record.type==='create_worker'||record.type==='run_worker')return workerCard(record);
   const card=document.createElement('article');
   card.className='hireCard';
   const plan=JSON.parse(record.preview);
@@ -581,15 +582,15 @@ function renderTeam(){
   const root=el('view');
   root.innerHTML='<div class="row"><div><small>LOCAL WORKSPACE</small><h1>My AI Team</h1></div>'+
     '<button class="accent" id="hireAgent">+ Hire Agent</button></div>'+
-    '<p>Planning only · Specialists cannot run commands or write files.</p>'+
-    '<section class="teamGrid"></section><h2 class="section">Pending hires</h2><section id="hireQueue"></section>'+
+    '<p>Each worker creation and each run requires separate CEO approval.</p>'+
+    '<section class="teamGrid"></section><h2 class="section">Pending approvals</h2><section id="hireQueue"></section>'+
     '<h2 class="section">Recent delegations</h2><section id="teamHistory" class="surface"></section>';
   el('hireAgent').onclick=()=>el('hireDialog').showModal();
   for(const agent of teamData.agents){
     const card=document.createElement('article');
     const enabled=agent.status==='enabled';
     card.innerHTML='<div class="row"><h3>'+esc(agent.name)+'</h3></div><p>'+esc(agent.role)+'</p>'+
-      '<small>'+agent.runs+' planning runs</small><p>Tools · '+esc(agent.tools.join(', ')||'None')+'</p>';
+      '<small>'+agent.runs+' planning runs · '+agent.workerRuns+' worker runs</small><p>Tools · '+esc(agent.tools.join(', ')||'None')+'</p>';
     const toggle=actionButton(enabled?'On':'Off',async()=>{
       await api('agents/enabled',{id:agent.id,enabled:!enabled});
       await syncTeam();
@@ -598,10 +599,11 @@ function renderTeam(){
     toggle.setAttribute('aria-label',agent.name+' enabled');
     toggle.setAttribute('aria-checked',String(enabled));
     card.querySelector('.row').append(toggle);
+    if(enabled && agent.id!=='agent_builder')card.append(actionButton('Worker request',()=>openWorker(agent)));
     root.querySelector('.teamGrid').append(card);
   }
   el('hireQueue').replaceChildren(...teamData.pending.map(hireCard));
-  if(!teamData.pending.length)el('hireQueue').textContent='No pending hire requests.';
+  if(!teamData.pending.length)el('hireQueue').textContent='No pending approvals.';
   for(const item of teamData.history){
     const button=actionButton(item.name+' · '+item.status+' · View trace',()=>inspectPlan(item.id));
     button.className='entry';
@@ -646,3 +648,85 @@ el('hireForm').onsubmit=async event=>{
 };
 syncTeam().catch(error=>console.error(error));
 setInterval(()=>syncTeam().catch(()=>{}),4000);
+
+const workerDialog=document.createElement('dialog');
+workerDialog.innerHTML=`<form>
+  <div class="row"><h2>Worker request</h2><button type="button">Cancel</button></div>
+  <p></p>
+  <label>Action<select name="mode">
+    <option value="draft">Builder · Draft from a goal</option>
+    <option value="source">Builder · Propose exact source</option>
+    <option value="run">Specialist · Request one run</option>
+  </select></label>
+  <label>Worker path<input name="script" required maxlength="85" placeholder="workers/custom/summary.py"></label>
+  <label data-mode="draft">Goal<textarea name="goal" maxlength="800" rows="4"></textarea></label>
+  <label data-mode="source">Exact Python or Node source<textarea name="source" rows="9" spellcheck="false"></textarea></label>
+  <section data-mode="run">
+    <label>Client folder<input name="output" value="clients/preview"></label>
+    <label>Arguments as a JSON array<textarea name="args" rows="3">["--dry-run"]</textarea></label>
+    <small>Custom scripts accept an optional --label value and --dry-run. Maps requires a place URL, the matching client folder and --dry-run.</small>
+    <button type="button" id="mapsExample">Fill Maps dry-run arguments</button>
+  </section>
+  <p>Offline sandbox · 60 seconds · Dry runs save no files. Other runs save stdout as result.txt in the client folder.</p>
+  <button class="accent">Request CEO review</button>
+</form>`;
+document.body.append(workerDialog);
+const workerForm=workerDialog.querySelector('form');
+const fields=workerForm.elements;
+workerForm.querySelector('button').onclick=()=>workerDialog.close();
+fields.mode.onchange=()=>{
+  for(const row of workerForm.querySelectorAll('[data-mode]')){
+    row.style.display=row.dataset.mode===fields.mode.value?'':'none';
+  }
+};
+el('mapsExample').onclick=()=>{
+  fields.script.value='workers/custom/gmaps_scraper.py';
+  fields.args.value=JSON.stringify(['PASTE_HTTPS_GOOGLE_MAPS_PLACE_URL',fields.output.value,'--dry-run']);
+};
+function openWorker(agent){
+  workerForm.reset();
+  workerForm.dataset.agent=agent.id;
+  workerForm.querySelector('p').textContent=agent.name;
+  fields.mode.onchange();
+  workerDialog.showModal();
+}
+workerForm.onsubmit=async event=>{
+  event.preventDefault();
+  const submit=workerForm.querySelector('.accent');
+  submit.disabled=true;
+  try{
+    const body={agent_id:workerForm.dataset.agent,script:fields.script.value.trim()};
+    const run=fields.mode.value==='run';
+    if(run){
+      body.output=fields.output.value.trim();
+      body.args=JSON.parse(fields.args.value);
+    }else if(fields.mode.value==='source')body.source=fields.source.value;
+    else body.goal=fields.goal.value;
+    await api(run?'workers/run':'workers/create',body);
+    workerDialog.close();
+    await syncTeam();
+    el('hireQueue')?.scrollIntoView({block:'nearest'});
+  }catch(error){alert(error.message)}
+  finally{submit.disabled=false}
+};
+function workerCard(record){
+  const card=document.createElement('article');
+  card.className='hireCard';
+  const create=record.type==='create_worker';
+  card.innerHTML='<small>CEO approval · '+(create?'Create only':'Run once')+'</small>'+
+    '<h3>'+esc(record.workflow)+'</h3><p></p><pre></pre>';
+  card.querySelector('p').textContent=record.destination;
+  card.querySelector('pre').textContent=record.preview;
+  for(const action of ['approve','reject']){
+    const button=actionButton(action==='reject'?'Reject':create?'Approve creation':'Approve run',async()=>{
+      try{
+        const result=await api(action,{id:record.id,type:record.type});
+        if(result.status==='failed')alert(result.error+' See trace for details.');
+      }finally{await syncTeam()}
+    });
+    if(action==='approve')button.className='accent';
+    card.append(button);
+  }
+  card.append(actionButton('Trace',()=>inspectPlan(record.id)));
+  return card;
+}

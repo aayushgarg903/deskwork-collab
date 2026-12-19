@@ -4,6 +4,21 @@ const builder='agent_builder';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clean=(text,max)=>typeof text==='string' && text.trim() && text.length<=max && !/[\x00-\x1f]/.test(text);
 
+export function specialistTitle(goal){
+  const subject=goal.toLowerCase().replace(/https?:\/\/\S+/g,'')
+    .split(/\s+(?:from|using|via|and|with|based on)\s+/)[0]
+    .replace(/\b(?:please|plan|build|create|make|design|develop|hire|draft|specialist|agent|an?|the|my|me|to)\b/g,' ')
+    .replace(/[^a-z0-9 ]+/g,' ').trim();
+  const [task,client]=subject.split(/\s+for\s+/);
+  const words=[client,task].filter(Boolean).join(' ').split(/\s+/).filter(w=>w&&w.length<=24);
+  const title=[];
+  for(const word of words){
+    if(title.length>=5||title.join(' ').length+word.length>50)break;
+    title.push(word[0].toUpperCase()+word.slice(1));
+  }
+  return (title.join(' ')||'Project')+' Specialist';
+}
+
 export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
   db.exec(`
     CREATE TABLE IF NOT EXISTS agents(
@@ -26,7 +41,11 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
     (id,name,role,system_prompt,allowed_tools_json,script_path,status,created_at)
     VALUES(?,?,?,?,?,NULL,'enabled',?) ON CONFLICT(id) DO NOTHING`);
   insert.run(builder,'Builder Agent','Plan specialist roles and draft steps',
-    'Draft plans only. Never run commands, create scripts or invoke tools.','[]',Date.now());
+    'Draft plans and worker proposals only. Never execute or write scripts.','[]',Date.now());
+
+  db.prepare(`UPDATE agents SET system_prompt=? WHERE id=? AND system_prompt=?`).run(
+    'Draft plans and worker proposals only. Never execute or write scripts.',builder,
+    'Draft plans only. Never run commands, create scripts or invoke tools.');
 
   function catalog(){
     const entries=[];
@@ -62,6 +81,9 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
     const agents=db.prepare(`SELECT id,name,role,status,allowed_tools_json,
       (SELECT count(*) FROM agent_plans p WHERE json_extract(p.payload,'$.builder.id')=a.id) AS runs
       FROM agents a ORDER BY created_at`).all().map(({allowed_tools_json,...a})=>({...a,tools:JSON.parse(allowed_tools_json)}));
+    const counts=db.prepare(`SELECT json_extract(payload,'$.agent_id') AS agent,count(*) AS runs
+      FROM worker_approvals WHERE type='run_worker' AND status IN ('running','completed','failed') GROUP BY agent`).all();
+    for(const agent of agents)agent.workerRuns=counts.find(c=>c.agent===agent.id)?.runs||0;
     const history=db.prepare(`SELECT id,status,created_at,json_extract(payload,'$.specialist.name') AS name
       FROM agent_plans ORDER BY created_at DESC LIMIT 20`).all();
     return {agents,pending:pending(),history};
@@ -91,8 +113,7 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
       }catch{/* Local model unavailable or incomplete. Use only known records below. */}
       trace.tool_calls.push({tool:'ollama.plan',arguments:{choices:choices.length},output:suggestion?'Draft ready':'Local catalog fallback'});
     }
-    const title=goal.replace(/^(?:hire|plan|build|create)\s+(?:an?\s+)?/i,'').replace(/\s+/g,' ').trim();
-    const name=manual?.name||suggestion?.name||title.slice(0,48)+' specialist';
+    const name=manual?.name||suggestion?.name||specialistTitle(goal);
     const role=manual?.role||suggestion?.role||goal.replace(/\s+/g,' ').trim().slice(0,180);
     if(!clean(name,64)||!clean(role,180))throw Error('Enter a specialist name and role.');
     const tasks=goal.split(/\s+(?:and then|then|and)\s+|[;\n]+/i).map(t=>t.trim()).filter(Boolean).slice(0,4);
