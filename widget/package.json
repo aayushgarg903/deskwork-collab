@@ -1,0 +1,1 @@
+{"name":"deskwork-widget","private":true,"main":"main.js","scripts":{"start":"electron ."},"dependencies":{"electron":"45.8.2"}}
