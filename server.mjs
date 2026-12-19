@@ -1,4 +1,5 @@
 import {createWorkers} from './src/workers.mjs';
+import {createCloudBoost} from './src/cloudBoost.mjs';
 import {createTeam} from './src/team.mjs';
 import nightShift from './src/nightShift.js';
 import McpManager from './src/mcpManager.js';
@@ -16,6 +17,7 @@ const port=Number(process.env.DESKWORK_PORT||4381), host='127.0.0.1:'+port;
 const data=process.env.DESKWORK_DATA||path.join(process.env.LOCALAPPDATA,'Deskwork');
 fs.mkdirSync(data,{recursive:true});
 const db=new DatabaseSync(path.join(data,'workspace.sqlite'));
+const boost=createCloudBoost(db,{localPlan:generatePlan});
 db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, config TEXT NOT NULL); CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,wid TEXT,time INTEGER,trigger TEXT,status TEXT,result TEXT,dest TEXT,day TEXT); CREATE UNIQUE INDEX IF NOT EXISTS schedule_once ON runs(wid,day) WHERE day IS NOT NULL");
 db.exec( `
   CREATE TABLE IF NOT EXISTS pending_approval (
@@ -50,6 +52,7 @@ function mcpState(){return {servers:mcp.status(),error:registryError}}
 db.exec("UPDATE runs SET status='Failed',result='MCP execution interrupted. Check the server before retrying.' WHERE status='MCP executing'");
 const traceWrite=db.prepare('INSERT OR REPLACE INTO activity_traces VALUES(?,?,?)');
 function storeTrace(trace){
+ boost.annotateTrace(trace);
  traceWrite.run(trace.id,trace.trigger.timestamp,JSON.stringify(trace));
 }
 function readTrace(id){
@@ -88,7 +91,8 @@ function commandContext(){
      FROM runs ORDER BY time DESC,rowid DESC LIMIT 5`).all()
  };
 }
-const team=createTeam(db,{mcp,storeTrace,readTrace,generate:generatePlan});
+const team=createTeam(db,{mcp,storeTrace,readTrace,generate:boost.generatePlan});
+const draftTeam=(message,trace,manual,options)=>boost.withTrace(trace,()=>team.draft(message,trace,manual,options));
 const workers=createWorkers(db,{workspace:process.env.DESKWORK_WORKSPACE||here,storeTrace,readTrace,generate:generateWorker});
 function teamState(){
  const state=team.state();
@@ -108,7 +112,7 @@ async function command(message,manual=null){
    const request=input.replace(/^(?:please\s+|(?:can|could|would) you\s+|i (?:need|want) you to\s+)+/i,'');
    const explicitPlan=/^(?:hire\b|(?:draft|make|create) (?:a )?plan\b|plan\b)/i.test(input);
    const complex=!namedWorkflow && /^(?:plan|build|hire|design|develop|scrape|research|generate)\b/i.test(request);
-   if(manual || (explicitPlan&&!namedWorkflow))return await team.draft(message,trace,manual);
+   if(manual || (explicitPlan&&!namedWorkflow) || (complex&&boost.settings().enabled))return await draftTeam(message,trace,manual);
    let route;
    try{
      route=await routeCommand(message,context);
@@ -116,7 +120,7 @@ async function command(message,manual=null){
    }
    catch(error){
      if(complex)
-       return await team.draft(message,trace);
+       return await draftTeam(message,trace);
      if(/^(list|show) (my )?(saved )?workflows\b/i.test(message.trim()))
        route={intent:'answer_question',text:context.workflows.map(w=>w.name).join(', ')||'No saved workflows.',reason:'SQLite fallback'};
      else throw error;
@@ -124,10 +128,10 @@ async function command(message,manual=null){
    trace.boss_decision={intent:route.intent,workflow_id:route.workflow_id,reason:summarize(route.reason)};
    if(complex && route.malformed){
      trace.tool_calls.at(-1).output='Invalid model JSON. Using deterministic planning.';
-     return await team.draft(message,trace,null,{deterministic:true});
+     return await draftTeam(message,trace,null,{deterministic:true});
    }
    if(route.intent==='draft_plan'&&!namedWorkflow || (complex && route.intent==='clarify'))
-     return await team.draft(message,trace);
+     return await draftTeam(message,trace);
    if(route.intent==='run_workflow'){
      const w=all().find(item=>item.id===route.workflow_id);
      if(!w)throw Error('Choose a saved workflow to run.');
@@ -147,7 +151,7 @@ async function command(message,manual=null){
    }
    const draft=route.intent==='draft_workflow'?await draftWorkflow({prompt:message},all()):null;
    if(draft)trace.tool_calls.push({tool:'workflow.draft',arguments:{prompt:message},output:draft.supported?'Draft ready':draft.reason});
-   if(draft && !draft.supported)return await team.draft(message,trace);
+   if(draft && !draft.supported)return await draftTeam(message,trace);
    const text=draft?(draft.supported?'Draft ready for review.':draft.reason):route.text;
    finish('Completed',text);
    return {intent:route.intent,text,trace_id:trace.id,draft};
@@ -319,6 +323,7 @@ http.createServer(async(req,res)=>{try{
  if(req.method==='GET'&&req.url==='/api/opportunities')return send('application/json',JSON.stringify(night.opportunities()));
  if(req.method==='GET'&&req.url==='/api/automations/stats')return send('application/json',JSON.stringify(night.stats()));
  if(req.method==='GET'&&req.url==='/api/mcp')return send('application/json',JSON.stringify(mcpState()));
+ if(req.method==='GET'&&req.url==='/api/settings/ai-boost')return send('application/json',JSON.stringify(boost.settings()));
  if(req.method==='GET'&&req.url==='/api/ai')return send('application/json',JSON.stringify(await localStatus()));
  if(req.method==='GET'&&req.url==='/api/traces')return send('application/json',JSON.stringify(traceList()));
  if(req.method==='GET'&&req.url.startsWith('/api/traces/')){
@@ -355,8 +360,10 @@ http.createServer(async(req,res)=>{try{
  if(req.headers.origin!=='http://'+host||mediaType!=='application/json')throw Error('Invalid request');
  const workerType=({'/api/workers/create':'create_worker','/api/workers/run':'run_worker'})[req.url];
  req.setEncoding('utf8');
- let raw='';for await(const part of req){raw+=part;if(raw.length>(workerType==='create_worker'?140000:16384))throw Error('Request too large')}const b=JSON.parse(raw);
+ let raw='';for await(const part of req){raw+=part;if(raw.length>(workerType==='create_worker'?140000:16384))throw Error('Request too large')}
+ let b;try{b=JSON.parse(raw)}catch{throw Error('Invalid JSON request');}
  if(workerType)return send('application/json',JSON.stringify(await workers.propose(workerType,b)));
+ if(req.url==='/api/settings/ai-boost')return send('application/json',JSON.stringify(boost.save(b)));
  if(req.url==='/api/digest/generate')return send('application/json',JSON.stringify(await night.generate()));
  if(req.url==='/api/opportunities/scan')return send('application/json',JSON.stringify(night.scan()));
  const opportunityRoute=req.url.match(/^\/api\/opportunities\/([a-f0-9]+)\/action$/);

@@ -141,22 +141,105 @@ async function run(id){
   return record;
 }
 function scan(){
-  const banned=/\b(codex|chatgpt|openai|anthropic|gemini|claude|openrouter|groq|azure_openai|mistral_api_key)\b|(?:openai|anthropic|gemini|groq|openrouter)_api_key/i;
+  const banned=/\b(codex|chatgpt|openai|anthropic|gemini|claude|openrouter|groq|azure_openai|mistral_api_key)\b|(?:openai|anthropic|gemini|groq|openrouter)_api_key/gi;
   const files=fs.readdirSync(app,{recursive:true}).filter(file=>
     !/^(scripts|node_modules)[\\/]/.test(file)&&!file.split(path.sep).includes('node_modules')&&/\.(?:m?js|cjs|ts|py|cmd|ps1|html)$/i.test(file));
   assert(files.includes('server.mjs')&&files.includes('reel.py'));
+  assert(files.some(file=>file.split(path.sep).join('/')==='src/cloudBoost.mjs'));
   for(const file of files){
     const content=fs.readFileSync(path.join(app,file),'utf8');
-    assert(!banned.test(content),'Unexpected provider reference in '+file);
+    const reviewedBoost=file.split(path.sep).join('/')==='src/cloudBoost.mjs';
+    // Keep the original ban everywhere else. Only these two explicitly reviewed
+    // provider words and fixed endpoints may occur in the opt-in module.
+    for(const [name] of content.matchAll(banned))
+      assert(reviewedBoost&&['gemini','openrouter'].includes(name.toLowerCase()),'Unexpected provider reference in '+file);
     for(const [,domain] of content.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)){
-      assert(['127.0.0.1','localhost','en.wikipedia.org','api.github.com','www.instagram.com'].includes(domain),'Review network host '+domain+' in '+file);
+      const local=['127.0.0.1','localhost','en.wikipedia.org','api.github.com','www.instagram.com'].includes(domain);
+      const optional=reviewedBoost&&['generativelanguage.googleapis.com','openrouter.ai'].includes(domain);
+      assert(local||optional,'Review network host '+domain+' in '+file);
     }
   }
+}
+async function verifyCloudBoost(){
+  const {createCloudBoost}=await import('../src/cloudBoost.mjs');
+  const settingsDb=new DatabaseSync(':memory:');
+  const dummyKey='fake-test-only-key-not-a-real-credential';
+  const schema={type:'object',required:['ok'],additionalProperties:false,properties:{ok:{type:'boolean'}}};
+  let network=0,local=0,mode='ok',last;
+  const boost=createCloudBoost(settingsDb,{
+    localGenerate:async()=>{local++;return {ok:false}},
+    fetchImpl:async(url,options)=>{
+      network++;last={url,options,body:JSON.parse(options.body)};
+      if(mode==='network')throw Error('simulated network failure '+dummyKey);
+      if(mode==='rate')return Response.json({error:dummyKey},{status:429});
+      const text=mode==='malformed'?'not JSON':mode==='schema'?'{"ok":"wrong"}':'{"ok":true}';
+      if(url.includes('generativelanguage.googleapis.com'))
+        return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text}]}}]});
+      return Response.json({choices:[{finish_reason:'stop',message:{content:text}}]});
+    }
+  });
+  try{
+    assert.equal(boost.settings().enabled,false);
+    assert.equal(boost.settings().provider,'none');
+    assert.deepEqual(await boost.generateHeavyPlanOrCode('draft',schema),{ok:false});
+    assert.equal(network,0);
+    const google={provider:'gemini_free',model:'gemini-3.8-flash',enabled:true,
+      free_tier_confirmed:true,api_key:dummyKey};
+    assert.throws(()=>boost.save({...google,free_tier_confirmed:false}),/confirmation/);
+    assert.throws(()=>boost.save({...google,model:'paid-only-model'}),/free model/);
+    const settings=boost.save(google);
+    assert.equal(settings.has_api_key,true);
+    assert(!JSON.stringify(settings).includes(dummyKey));
+    assert(!Object.hasOwn(settings,'api_key'));
+    assert.deepEqual(await boost.generateHeavyPlanOrCode('draft',schema),{ok:true});
+    assert.equal(last.options.headers['x-goog-api-key'],dummyKey);
+    assert(!last.url.includes(dummyKey));
+    assert.equal(last.options.redirect,'error');
+    assert.equal(last.body.generationConfig.responseMimeType,'application/json');
+    for(const failure of ['network','rate','malformed','schema']){
+      mode=failure;
+      assert.deepEqual(await boost.generateHeavyPlanOrCode('draft',schema),{ok:false});
+    }
+    assert.equal(local,5);
+    assert.throws(()=>boost.save({provider:'openrouter_free',model:'paid/model',enabled:true,
+      free_tier_confirmed:true,api_key:dummyKey}),/free model/);
+    assert.throws(()=>boost.save({provider:'openrouter_free',model:'openrouter/free',enabled:true,
+      free_tier_confirmed:true}),/validly formatted key/);
+    boost.save({provider:'openrouter_free',model:'openrouter/free',enabled:true,
+      free_tier_confirmed:true,api_key:dummyKey});
+    mode='ok';
+    const trace={tool_calls:[]};
+    await boost.withTrace(trace,()=>boost.generateHeavyPlanOrCode('draft',schema));
+    trace.tool_calls.push({tool:'ollama.plan',arguments:{choices:1},output:'Draft ready'});
+    boost.annotateTrace(trace);
+    assert.equal(trace.tool_calls[0].tool,'cloud.plan');
+    assert.equal(last.body.model,'openrouter/free');
+    assert.equal(last.body.provider.allow_fallbacks,false);
+    assert.deepEqual(last.body.provider.max_price,{prompt:0,completion:0,request:0,image:0});
+    const previous=network;
+    boost.save({provider:'openrouter_free',model:'openrouter/free',enabled:false,free_tier_confirmed:true});
+    assert.equal(boost.settings().has_api_key,true);
+    assert.deepEqual(await boost.generateHeavyPlanOrCode('draft',schema),{ok:false});
+    assert.equal(network,previous);
+    boost.save({provider:'none',model:'',enabled:false,free_tier_confirmed:false});
+    assert.equal(boost.settings().has_api_key,false);
+    const reopened=createCloudBoost(settingsDb);
+    assert.equal(reopened.settings().enabled,false);
+    assert.equal(reopened.settings().provider,'none');
+  }finally{settingsDb.close()}
 }
 async function main(){
   await startApp();
   await test('Local Ollama · model, JSON at temperature 0, provider scan',async()=>{
     scan();
+    await verifyCloudBoost();
+    const initial=await api('settings/ai-boost');
+    assert.equal(initial.enabled,false);
+    assert.equal(initial.provider,'none');
+    assert.equal(initial.has_api_key,false);
+    const saved=await api('settings/ai-boost',{provider:'none',model:'',enabled:false,free_tier_confirmed:false});
+    assert.equal(saved.enabled,false);
+    assert(!Object.hasOwn(saved,'api_key'));
     const tags=await startOllama();
     assert(tags.models.some(item=>item.name===model),'Missing '+model);
     const status=await api('ai');

@@ -195,6 +195,80 @@ aiPanel.innerHTML='<div class="row"><h2>Disco</h2><button id="closeAi" aria-labe
   '<button class="accent" id="sendQuestion">Ask locally</button></form><pre id="localAnswer" aria-live="polite"></pre>'+
   '<h2>Workflows</h2><button id="openBuilder">Describe a workflow</button><div id="pendingAI"></div>';
 document.body.append(aiPanel);
+const boostCard=document.createElement('article');
+boostCard.innerHTML='<h3>Optional Free Cloud Boost (Heavy Planning &amp; Code)</h3>'+
+  '<p>Off by default. If enabled, complex planning prompts and selected resource labels may be sent to the chosen provider. Keep confidential data out of cloud requests. No tools or scripts execute.</p>'+
+  '<form id="boostForm"><label>Provider<select id="boostProvider"></select></label>'+
+  '<label>Free model<input id="boostModel" maxlength="160" autocomplete="off"></label>'+
+  '<small id="boostModelHint"></small>'+
+  '<label>API key<input id="boostKey" type="password" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Paste free-tier key"></label>'+
+  '<small id="boostKeyStatus"></small>'+
+  '<label><input id="boostClear" type="checkbox" style="width:auto"> Remove saved key</label>'+
+  '<label><input id="boostConfirm" type="checkbox" style="width:auto"> I confirm this key is for free-tier use only, with no paid billing or paid provider keys configured. I consent to sending heavy planning prompts to this provider.</label>'+
+  '<label><input id="boostEnabled" type="checkbox" style="width:auto"> Enable heavy planning boost</label>'+
+  '<button id="boostSave" type="submit">Save AI settings</button></form>'+
+  '<small id="boostFeedback" aria-live="polite">Checking settings…</small>'+
+  '<p><small>Local Ollama is the fallback for quota, network or invalid output. Keys are stored in the local workspace database; protect it and its backups.</small></p>';
+el('localChat').previousElementSibling.before(boostCard);
+let boostState=null,boostLoading=0;
+function showBoostState(state){
+  boostState=state;
+  const selector=el('boostProvider');
+  selector.replaceChildren(...state.providers.map(item=>{
+    const option=document.createElement('option');option.value=item.id;option.textContent=item.label;return option;
+  }));
+  selector.value=state.provider;
+  el('boostModel').value=state.model;
+  el('boostKey').value='';
+  el('boostClear').checked=false;
+  el('boostConfirm').checked=state.free_tier_confirmed;
+  el('boostEnabled').checked=state.enabled;
+  el('boostKeyStatus').textContent=state.key_status;
+  updateBoostControls();
+  el('boostFeedback').textContent=state.enabled?'Boost enabled · local fallback ready':'Local only · no cloud requests';
+}
+function updateBoostControls(){
+  const provider=el('boostProvider').value,local=provider==='none';
+  for(const id of ['boostModel','boostKey','boostClear','boostConfirm','boostEnabled'])
+    el(id).disabled=local;
+  el('boostModelHint').textContent=local?'No external provider':
+    provider==='gemini_free'?'Allowed free-tier models: '+(boostState?.google_models||[]).join(', '):
+    'Use the free router or an explicitly free model ID ending in :free.';
+}
+async function loadBoost(){
+  const request=++boostLoading;
+  const button=el('boostSave');button.disabled=true;
+  try{const state=await api('settings/ai-boost');if(request===boostLoading&&aiPanel.open)showBoostState(state)}
+  catch{if(request===boostLoading)el('boostFeedback').textContent='AI boost settings unavailable.'}
+  finally{if(request===boostLoading)button.disabled=!boostState}
+}
+el('boostProvider').onchange=()=>{
+  const provider=el('boostProvider').value;
+  el('boostModel').value=boostState?.providers.find(p=>p.id===provider)?.default_model||'';
+  el('boostKey').value='';
+  el('boostClear').checked=false;
+  el('boostEnabled').checked=false;
+  el('boostConfirm').checked=false;
+  el('boostKeyStatus').textContent=provider===boostState?.provider?boostState.key_status:'No key saved for this selection';
+  updateBoostControls();
+};
+el('boostClear').onchange=()=>{if(el('boostClear').checked){el('boostKey').value='';el('boostEnabled').checked=false}};
+el('boostForm').onsubmit=async event=>{
+  event.preventDefault();
+  const button=el('boostSave');if(button.disabled)return;
+  button.disabled=true;
+  try{
+    const provider=el('boostProvider').value;
+    const payload={provider,model:el('boostModel').value.trim(),enabled:provider!=='none'&&el('boostEnabled').checked,
+      free_tier_confirmed:provider!=='none'&&el('boostConfirm').checked,clear_key:el('boostClear').checked};
+    const key=el('boostKey').value.trim();
+    if(key)payload.api_key=key;
+    const state=await api('settings/ai-boost',payload);
+    showBoostState(state);
+  }catch(error){el('boostFeedback').textContent=error.message}
+  finally{el('boostKey').value='';button.disabled=false}
+};
+aiPanel.addEventListener('close',()=>{boostLoading++;el('boostKey').value=''});
 const aiButton=document.createElement('button');
 aiButton.className='sidebtn';
 aiButton.textContent='◈　Local AI';
@@ -217,6 +291,7 @@ async function updateAI(){
 ask=function(){
   if(document.querySelector('dialog[open]'))return;
   aiPanel.showModal();
+  loadBoost();
   refreshHireInbox();
   updateAI();
   el('question').focus();
@@ -287,7 +362,7 @@ el('localChat').onsubmit=async event=>{
   prompt.textContent=message;
   const response=document.createElement('article');
   const answer=document.createElement('p');
-  answer.textContent='Disco is working locally…';
+  answer.textContent='Disco is planning…';
   response.append(answer);
   discoHistory.append(prompt,response);
   el('question').value='';
