@@ -191,7 +191,7 @@ aiPanel.innerHTML='<div class="row"><h2>Disco</h2><button id="closeAi" aria-labe
   '<article><div class="row"><b>Qwen3-VL · 2B</b><span id="health">Checking…</span></div>'+
   '<small id="load"></small><p>Runs on this laptop. No paid AI fallback.</p>'+
   '<small>Whisper transcribes speech locally. Enable public source lookups separately in each reel workflow.</small></article>'+
-  '<h2>Ask Jerry</h2><form id="localChat"><textarea id="question" required maxlength="6000" rows="6" placeholder="Paste notes to summarize, or ask for a plan…"></textarea>'+
+  '<h2>Ask Jerry</h2><form id="localChat"><textarea id="question" required maxlength="1600" rows="6" placeholder="Paste notes to summarize, or ask for a plan…"></textarea>'+
   '<button class="accent" id="sendQuestion">Ask locally</button></form><pre id="localAnswer" aria-live="polite"></pre>'+
   '<h2>Workflows</h2><button id="openBuilder">Describe a workflow</button><div id="pendingAI"></div>';
 document.body.append(aiPanel);
@@ -217,7 +217,7 @@ async function updateAI(){
 ask=function(){
   if(document.querySelector('dialog[open]'))return;
   aiPanel.showModal();
-  syncTeam().catch(error=>{hireInbox.textContent=error.message});
+  refreshHireInbox();
   updateAI();
   el('question').focus();
 };
@@ -280,8 +280,8 @@ management=function(){
 el('localChat').onsubmit=async event=>{
   event.preventDefault();
   const message=el('question').value.trim();
-  if(!message)return;
   const send=el('sendQuestion');
+  if(!message||send.disabled)return;
   send.disabled=true;
   const prompt=document.createElement('p');
   prompt.textContent=message;
@@ -299,7 +299,7 @@ el('localChat').onsubmit=async event=>{
     details.ontoggle=()=>{if(details.open)showTrace(details.querySelector('section'),result.trace_id)};
     response.append(details);
     if(result.pending_approval?.type==='agent_plan'){
-      await syncTeam();
+      await refreshHireInbox();
       hireInbox.scrollIntoView({block:'nearest'});
     }else if(result.pending_approval){
       const {run_id,destination,preview}=result.pending_approval;
@@ -540,7 +540,18 @@ render=function(){
 const teamSelection=Symbol('team');
 let teamData={agents:[],pending:[],history:[]},teamRequest=0;
 const hireInbox=document.createElement('section');
-el('localChat').before(hireInbox);
+const hireStatus=document.createElement('small');
+hireStatus.setAttribute('role','status');
+el('localChat').before(hireStatus,hireInbox);
+async function refreshHireInbox(){
+  hireStatus.textContent='';
+  try{await syncTeam()}
+  catch(error){
+    hireStatus.textContent=/^(Invalid request|Unknown endpoint)$/.test(error.message)
+      ?'Restart Deskwork to load My AI Team approvals.'
+      :'Could not refresh hire approvals. '+error.message;
+  }
+}
 function inspectPlan(id){
   inspector.showModal();
   showTrace(inspector.querySelector('section'),id);

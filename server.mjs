@@ -94,10 +94,13 @@ async function command(message,manual=null){
    permission_check:'auto_approved',result:{}};
  const finish=(status,summary)=>{trace.result={status,summary:summarize(summary),duration_ms:Date.now()-trace.trigger.timestamp};storeTrace(trace)};
  try{
-   if(manual || /^(?:hire\b|(?:draft|make|create) (?:a )?plan\b|plan\b)/i.test(message.trim()))
-     return await team.draft(message,trace,manual);
    const context=commandContext();
-   const complex=/^(build|scrape|design|develop|research|generate)\b/i.test(message.trim());
+   const input=message.trim();
+   const namedWorkflow=context.workflows.some(w=>w.name && input.toLowerCase().includes(w.name.toLowerCase()));
+   const request=input.replace(/^(?:please\s+|(?:can|could|would) you\s+|i (?:need|want) you to\s+)+/i,'');
+   const explicitPlan=/^(?:hire\b|(?:draft|make|create) (?:a )?plan\b|plan\b)/i.test(input);
+   const complex=!namedWorkflow && /^(?:plan|build|hire|design|develop|scrape|research|generate)\b/i.test(request);
+   if(manual || (explicitPlan&&!namedWorkflow))return await team.draft(message,trace,manual);
    let route;
    try{
      route=await routeCommand(message,context);
@@ -111,7 +114,12 @@ async function command(message,manual=null){
      else throw error;
    }
    trace.boss_decision={intent:route.intent,workflow_id:route.workflow_id,reason:summarize(route.reason)};
-   if(route.intent==='draft_plan'||(complex && route.intent==='clarify'))return await team.draft(message,trace);
+   if(complex && route.malformed){
+     trace.tool_calls.at(-1).output='Invalid model JSON. Using deterministic planning.';
+     return await team.draft(message,trace,null,{deterministic:true});
+   }
+   if(route.intent==='draft_plan'&&!namedWorkflow || (complex && route.intent==='clarify'))
+     return await team.draft(message,trace);
    if(route.intent==='run_workflow'){
      const w=all().find(item=>item.id===route.workflow_id);
      if(!w)throw Error('Choose a saved workflow to run.');
@@ -331,7 +339,12 @@ http.createServer(async(req,res)=>{try{
        WHERE p.status='pending' ORDER BY r.time DESC`).all().concat(team.pending())}));
  }
  if(req.method==='GET'&&req.url==='/api/state')return send('application/json',JSON.stringify(state()));
- if(req.method!=='POST'||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json')throw Error('Invalid request');
+ if(req.method!=='POST'){
+   res.statusCode=404;
+   return send('application/json',JSON.stringify({error:'Unknown endpoint'}));
+ }
+ const mediaType=req.headers['content-type']?.split(';',1)[0].trim().toLowerCase();
+ if(req.headers.origin!=='http://'+host||mediaType!=='application/json')throw Error('Invalid request');
  let raw='';for await(const part of req){raw+=part;if(raw.length>16384)throw Error('Request too large')}const b=JSON.parse(raw);
  if(req.url==='/api/digest/generate')return send('application/json',JSON.stringify(await night.generate()));
  if(req.url==='/api/opportunities/scan')return send('application/json',JSON.stringify(night.scan()));

@@ -113,7 +113,11 @@ export async function routeCommand(message, context) {
         ]})
     });
     let route;
-    try{route=JSON.parse(reply.message.content)}
+    try{
+      route=JSON.parse(reply.message.content);
+      if(!intents.includes(route?.intent)||['workflow_id','text','reason'].some(key=>typeof route[key]!=='string'))
+        throw Error('Invalid routing decision');
+    }
     catch(error){
       // An incomplete model reply can only fall back to read-only dashboard facts.
       const question=/^(what|which|how many|show|list|tell me)\b/i.test(message.trim());
@@ -122,11 +126,9 @@ export async function routeCommand(message, context) {
         return {intent:'answer_question',workflow_id:'',text:names?'Saved workflows · '+names:'No saved workflows.',
           reason:'The local reply was incomplete, so Deskwork listed saved workflow names from SQLite.'};
       }
-      return {intent:'clarify',workflow_id:'',text:'The local model returned an incomplete reply. Try a shorter question or name a saved workflow.',
+      return {intent:'clarify',malformed:true,workflow_id:'',text:'The local model returned an incomplete reply. Try a shorter question or name a saved workflow.',
         reason:'The routing response could not be parsed.'};
     }
-    if(!intents.includes(route.intent)||['workflow_id','text','reason'].some(key=>typeof route[key]!=='string'))
-      throw Error('Disco returned an invalid routing decision.');
     return route;
   });
 }

@@ -21,6 +21,20 @@ const data = path.join(root,'data');
 process.env.LOCALAPPDATA ||= root;
 const ollama = 'http://localhost:11434';
 const model = 'qwen3-vl:2b';
+const malformedPlanPrompt='Please plan a website for a dental clinic from a Google Business link and identify the specialists needed';
+const malformedPlanFixture=path.join(root,'malformed-ollama.cjs');
+fs.writeFileSync(malformedPlanFixture,`
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=(url,options)=>{
+    if(url==='http://127.0.0.1:11434/api/chat' && options?.body){
+      const {messages}=JSON.parse(options.body);
+      const routing=messages?.[0]?.content.startsWith('Route a Deskwork command.');
+      if(routing && JSON.parse(messages[1].content).message===${JSON.stringify(malformedPlanPrompt)})
+        return Promise.resolve(Response.json({message:{content:'{"intent":"draft_plan'}}));
+    }
+    return originalFetch(url,options);
+  };
+`);
 let service, runtime, db, base, failures=0;
 let diagnostic='';
 const children = new Set();
@@ -75,6 +89,7 @@ async function startApp(){
   base='http://127.0.0.1:'+port;
   service=supervise(fork(path.join(app,'server.mjs'),[],{
     cwd:app,windowsHide:true,stdio:['ignore','ignore','pipe','ipc'],
+    execArgv:[...process.execArgv,'--require',malformedPlanFixture],
     env:{...process.env, DESKWORK_DATA:data,DESKWORK_PORT:String(port),
          DESKWORK_OLLAMA_PORT:'11434',DESKWORK_EXTERNAL_OLLAMA:'1'}
   }));
@@ -308,7 +323,7 @@ async function main(){
     assert.deepEqual(initial.agents.map(a=>a.id),['agent_builder']);
     const runs=db.prepare('SELECT count(*) AS n FROM runs');
     const count=runs.get().n;
-    const result=await api('jerry/command',{message:'Plan a clinic website from a business listing'});
+    const result=await api('jerry/command',{message:malformedPlanPrompt});
     assert.equal(result.intent,'draft_plan');
     const request=result.pending_approval;
     const decision={id:request.id,type:'agent_plan'};
@@ -324,7 +339,13 @@ async function main(){
     assert.deepEqual((await api('home')).approvals.find(a=>a.id===decision.id),request);
     const lookup=db.prepare('SELECT * FROM agents WHERE id=?');
     assert.equal(lookup.get(plan.specialist.id),undefined);
-    assert.equal((await api('traces/'+decision.id)).permission_check,'paused_for_approval');
+    const pendingTrace=await api('traces/'+decision.id);
+    assert.equal(pendingTrace.permission_check,'paused_for_approval');
+    assert(pendingTrace.tool_calls.some(call=>call.tool==='ollama.route'&&/invalid model JSON/i.test(call.output)));
+    assert(!pendingTrace.tool_calls.some(call=>call.tool==='ollama.plan'));
+    const unknown=await fetch(base+'/api/missing-agent-route');
+    assert.equal(unknown.status,404);
+    assert.equal((await unknown.json()).error,'Unknown endpoint');
     await assert.rejects(api('approve',{...decision,preview:'modified'}),/immutable/);
     await assert.rejects(api('approve',{id:decision.id}),/resolved/);
     const toggle=enabled=>api('agents/enabled',{id:'agent_builder',enabled});

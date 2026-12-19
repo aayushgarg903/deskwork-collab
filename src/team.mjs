@@ -71,7 +71,7 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
       throw Error('Invalid agent or status.');
     return {id,enabled};
   }
-  async function draft(goal,trace,manual){
+  async function draft(goal,trace,manual,{deterministic=false}={}){
     const available=catalog();
     const author=available.find(r=>r.kind==='agent'&&r.id===builder);
     if(!author)throw Error('Turn on Builder Agent before planning.');
@@ -82,7 +82,7 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
     }
     const choices=available.filter(r=>r!==author).sort((a,b)=>score(b)-score(a)).slice(0,10);
     let suggestion;
-    if(!manual){
+    if(!manual&&!deterministic){
       try{
         const reply=await generate(goal,choices.map(r=>[r.kind,r.name.slice(0,48),r.role.slice(0,48)]));
         if(clean(reply?.name,64)&&clean(reply.role,180)&&Array.isArray(reply.steps)&&
@@ -107,7 +107,7 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
     const plan={goal,specialist,steps,builder:author,files:[],commands:[],permissions:'Registration only. Unmapped steps require review.'};
     validate(plan);
     const row={id:trace.id,type:'agent_plan',payload:JSON.stringify(plan),status:'pending'};
-    trace.boss_decision={intent:'draft_plan',agent_id:builder,reason:'Delegate planning only.'};
+    trace.boss_decision={intent:'draft_plan',agent_id:builder,reason:deterministic?'Use the local catalog after an invalid model reply.':'Delegate planning only.'};
     trace.tool_calls.push({tool:'agent.draft',arguments:{agent_id:builder},output:steps});
     trace.permission_check='paused_for_approval';
     trace.result={status:'Awaiting approval',summary:name,duration_ms:Date.now()-trace.trigger.timestamp};
