@@ -319,8 +319,21 @@ def main(argv=None, *, bundle=False, profile_bytes=None):
     parser.add_argument("--force", action="store_true", help="Explicitly replace an existing pitch.md")
     args = parser.parse_args(argv)
     try:
-        out = validate_output(args.out, args.force)
-        profile = safe_path(args.profile) if args.profile else None
+        if bundle:
+            # Paths are broker identifiers. Never stat the host or read a profile from disk.
+            out = Path(args.out)
+            if (not re.fullmatch(r"clients/[a-z0-9][a-z0-9_-]{0,62}/pitch[.]md", args.out)
+                    or RESERVED.fullmatch(out.parent.name) or args.force or args.dry_run):
+                raise PitchError("Invalid broker output or options.")
+            if args.sample:
+                if args.profile is not None or profile_bytes is not None:
+                    raise PitchError("Sample builds cannot include a profile.")
+            elif args.profile != f"clients/{out.parent.name}/profile.json" or profile_bytes is None:
+                raise PitchError("Expected an approved profile for this client.")
+            profile = Path(args.profile) if args.profile else None
+        else:
+            out = validate_output(args.out, args.force)
+            profile = safe_path(args.profile) if args.profile else None
         if profile is not None and profile != out.parent / "profile.json":
             raise PitchError("Profile must be profile.json in the same client directory.")
         data = profile_data(profile, args.sample, profile_bytes)

@@ -604,7 +604,9 @@ async function main(){
       assert.equal(approved.preview,preview);
       assert.equal(trace.permission_check,'approved_by_user');
       assert.equal(trace.tool_calls[0].output.preview,preview);
-      assert(trace.tool_calls[0].sandbox);
+      const sandbox=trace.tool_calls[0].sandbox;
+      assert((process.platform==='win32'?['windows-restricted-process','wsl-bubblewrap']:['linux-bubblewrap']).includes(sandbox));
+      assert.equal(trace.tool_calls[0].output.sandbox,sandbox);
       await assert.rejects(api('approve',decide(card)),/resolved/);
       const html=fs.readFileSync(target,'utf8');
       assert.match(html,/Fern Dental Studio/);
@@ -634,7 +636,12 @@ async function main(){
       await assert.rejects(api('approve',decide(first)),/profile changed/);
       await api('reject',decide(first));
       const next=(await pitch()).pending_approval;
-      assert.equal((await api('approve',decide(next))).status,'completed');
+      const pitchResult=await api('approve',decide(next));
+      const pitchTrace=await api('traces/'+next.id);
+      assert.equal(pitchResult.status,'completed',JSON.stringify(pitchTrace.tool_calls));
+      assert.equal(pitchTrace.tool_calls[0].sandbox,sandbox);
+      assert.equal(pitchTrace.tool_calls[0].output.sandbox,sandbox);
+      console.log('      Website and pitch sandbox: '+sandbox);
       assert.match(fs.readFileSync(path.join(client,'pitch.md'),'utf8'),/Test Dental/);
       assert.equal(await rawStatus(preview+'../pitch.md'),404);
     }finally{
