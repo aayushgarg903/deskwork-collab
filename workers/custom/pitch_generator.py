@@ -112,13 +112,13 @@ def sample_profile():
     }
 
 
-def profile_data(profile: Path | None, sample: bool):
+def profile_data(profile: Path | None, sample: bool, profile_bytes=None):
     if profile is None:
         if not sample:
             raise PitchError("--profile is required unless --sample is selected.")
         data = sample_profile()
     else:
-        data = read_profile(profile)
+        data = read_profile(profile) if profile_bytes is None else json.loads(profile_bytes.decode("utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("business"), dict):
         raise PitchError("Profile must contain a business object.")
     if data.get("schema_version", 1) != 1 or not isinstance(data.get("is_sample", False), bool):
@@ -310,7 +310,7 @@ def write_pitch(out: Path, content: bytes, force: bool):
             os.unlink(temporary)
 
 
-def main(argv=None):
+def main(argv=None, *, bundle=False, profile_bytes=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", help="clients/<slug>/profile.json")
     parser.add_argument("--out", required=True, help="clients/<slug>/pitch.md")
@@ -323,8 +323,11 @@ def main(argv=None):
         profile = safe_path(args.profile) if args.profile else None
         if profile is not None and profile != out.parent / "profile.json":
             raise PitchError("Profile must be profile.json in the same client directory.")
-        data = profile_data(profile, args.sample)
+        data = profile_data(profile, args.sample, profile_bytes)
         content, presence = make_pitch(data, args.sample)
+        if bundle:
+            print(json.dumps({"pitch.md": content.decode("utf-8")}))
+            return 0
         if not args.dry_run:
             write_pitch(out, content, args.force)
         print(json.dumps({"status": "dry_run" if args.dry_run else "completed",

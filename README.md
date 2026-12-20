@@ -64,7 +64,7 @@ Bubblewrap must support --disable-userns and --ro-bind-data. If neither sandbox 
 
 The bundled collector supports only offline validation in the dashboard. The
 standalone live collection and browser modes are outside this permission.
-Dry runs leave client files untouched. For other successful runs, the backend
+Dry runs leave client files untouched. For custom script runs with output, the backend
 exclusively creates `clients/<slug>/result.txt` from stdout. Direct host writes
 and general workflow-folder exports are unavailable. Bubblewrap receives code
 over stdin. Windows runs a read-only staged copy. Both runners scrub application
@@ -77,8 +77,27 @@ writers. Approval is local to this dashboard. It does not authenticate other
 users of the same Windows session. Review generated code and avoid secrets in
 scripts, arguments or results because the local database retains them.
 
+## Local websites and pitches
+
+Ask Jerry to **Build a sample dental clinic website**. Review the worker, arguments
+and destination, then approve once. Open **View trace → Open Preview** to see the
+site in a browser tab. For a sample pitch ask **Generate a sample client pitch**.
+The default sample folder is `clients/sample-dental-clinic`.
+
+For a real client, put their UTF-8 business profile in `clients/fern-dental/profile.json`
+and ask **Build a website for clients/fern-dental** or **Generate a pitch for
+clients/fern-dental**. Each action requires separate approval. A changed profile
+or script requires a fresh request. Use a new slug if the destination exists.
+
+Both runners generate a text bundle in the sandbox. Deskwork validates the file
+list and exclusively creates either `site/index.html`, `site/styles.css` and
+`site/script.js` or `pitch.md` under the approved client. Only the profile is
+passed in, so standalone photo imports are excluded. The same 64 KiB combined
+output limit applies. No site is deployed and no pitch is sent. The read-only
+preview at `/preview/fern-dental/` runs with an isolated browser origin.
+
 ## Verification
 
-Run the ten checks against an isolated database with the local model available on port 11434.
+Run the eleven checks against an isolated database with the local model available on port 11434.
 
     node scripts/verify_deskwork.js

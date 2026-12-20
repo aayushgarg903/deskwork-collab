@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
-import {runIsolated,deadline} from './sandbox.mjs';
+import {runIsolated,renderIsolated,deadline} from './sandbox.mjs';
 
+const site='workers/custom/site_builder.py';
+const pitch='workers/custom/pitch_generator.py';
+const renders=script=>script===site||script===pitch;
+const outputName=script=>script===site?'site':script===pitch?'pitch.md':'result.txt';
 const maps='workers/custom/gmaps_scraper.py';
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const reserved=/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
@@ -18,7 +22,13 @@ function validateOutput(output){
 }
 function validateArgs(script,args,output){
   if(!Array.isArray(args)||args.some(a=>typeof a!=='string'))throw Error('Invalid worker arguments.');
-  if(script===maps){
+  if(renders(script)){
+    const target=output+'/'+outputName(script);
+    const input=args.includes('--sample')?['--sample']:['--profile',output+'/profile.json'];
+    const out=['--out',target];
+    if(![[...input,...out],[...out,...input]].some(list=>JSON.stringify(list)===JSON.stringify(args)))
+      throw Error('Expected --sample or this client’s --profile and the exact --out path.');
+  }else if(script===maps){
     if(args.length!==3||args[1]!==output||args[2]!=='--dry-run'||
       !/^https:\/\/(?:www\.)?google\.com\/maps\/place\/[A-Za-z0-9+_%-]{1,160}$/.test(args[0]))
       throw Error('Expected a Maps place URL, matching client folder and --dry-run.');
@@ -53,16 +63,55 @@ function writeNew(root,folder,name,contents){
     fs.writeFileSync(path.join(base,name),contents,{flag:'wx',mode:0o600});
   }finally{if(fd!==null)fs.closeSync(fd)}
 }
-function readSource(file){
+function readSafe(file,limit){
   const info=stat(file);
-  if(!info?.isFile()||info.nlink!==1||info.size>65536||fs.realpathSync.native(file)!==file)
+  if(!info?.isFile()||info.nlink!==1||info.size>limit||fs.realpathSync.native(file)!==file)
     throw Error('Unsafe or missing worker file.');
   const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
   try{
     const current=fs.fstatSync(fd);
     if(current.ino!==info.ino||current.dev!==info.dev)throw Error('Worker file changed.');
-    return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(fs.readFileSync(fd));
+    return fs.readFileSync(fd);
   }finally{fs.closeSync(fd)}
+}
+
+function readSource(file,limit=65536){
+  return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(readSafe(file,limit));
+}
+function profileFor(root,p){
+  if(!p.args.includes('--profile'))return null;
+  return readSource(path.join(directory(root,p.output),'profile.json'),2*1024*1024);
+}
+function publish(root,p,result){
+  const files=JSON.parse(result.stdout);
+  const names=p.script===site?['styles.css','script.js','index.html']:['pitch.md'];
+  if(!files||Object.keys(files).length!==names.length||names.some(n=>typeof files[n]!=='string'||!files[n].trim()))
+    throw Error('Unexpected build artifacts.');
+  const folder=p.script===site?p.output+'/site':p.output;
+  if(p.script===site){
+    directory(root,p.output,true);
+    fs.mkdirSync(p.destination,{mode:0o700});
+  }
+  // The broker supplies all names, and publishes the HTML entry point last.
+  for(const name of names)writeNew(root,folder,name,files[name]);
+  result.stdout=JSON.stringify({status:'completed',files:names});
+  if(p.script===site)result.preview='/preview/'+p.output.slice('clients/'.length)+'/';
+}
+
+const types=new Map(Object.entries({
+  html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',
+  png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',svg:'image/svg+xml'
+}));
+function preview(root,url){
+  const [, ,slug,...parts]=url.split('?')[0].split('/');
+  if(!slug||!parts.length)throw Error('Missing preview');
+  validateOutput('clients/'+slug);
+  const name=parts.pop()||'index.html';
+  const type=types.get(path.extname(name).slice(1).toLowerCase());
+  if(!type||[...parts,name].some(part=>!(/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/).test(part)||reserved.test(part)))
+    throw Error('Invalid preview path');
+  const parent=directory(root,['clients',slug,'site',...parts].join('/'));
+  return {type,slug,body:readSafe(path.join(parent,name),16*1024*1024)};
 }
 
 export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
@@ -80,25 +129,25 @@ export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
     BEGIN SELECT RAISE(ABORT,'Immutable worker approval'); END;
   `);
   const enabled=db.prepare("SELECT name FROM agents WHERE id=? AND status='enabled'");
-  function checkAgent(id,create){
-    if(typeof id!=='string'||id==='agent_builder'||!enabled.get(id))throw Error('Choose an enabled specialist.');
+  function checkAgent(id,create,script){
+    if(typeof id!=='string'||(id==='agent_builder'&&(create||!renders(script)))||!enabled.get(id))throw Error('Choose an enabled specialist.');
     if(create&&!enabled.get('agent_builder'))throw Error('Builder Agent is disabled.');
   }
   function validate(type,p){
     const create=type==='create_worker';
-    checkAgent(p.agent_id,create);
+    checkAgent(p.agent_id,create,p.script);
     validateScript(p.script);
     const file=path.join(directory(root,'workers/custom'),path.basename(p.script));
     if(file!==p.target)throw Error('Worker target changed.');
     if(create){
-      if(p.script===maps)throw Error('Bundled worker path is reserved.');
+      if(p.script===maps||renders(p.script))throw Error('Bundled worker path is reserved.');
       fresh(file);
       return;
     }
     validateOutput(p.output);
     validateArgs(p.script,p.args,p.output);
     if(readSource(file)!==p.source)throw Error('Worker contents changed. Request new approval.');
-    if(p.script!==maps&&!db.prepare(`SELECT 1 FROM worker_approvals WHERE type='create_worker'
+    if(!renders(p.script)&&p.script!==maps&&!db.prepare(`SELECT 1 FROM worker_approvals WHERE type='create_worker'
         AND status='completed' AND json_extract(payload,'$.agent_id')=?
         AND json_extract(payload,'$.script')=? AND json_extract(payload,'$.sha256')=?`).get(p.agent_id,p.script,p.sha256))
       throw Error('Only approved worker files belonging to this specialist can run.');
@@ -106,8 +155,13 @@ export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
       directory(root,'clients');
       if(stat(path.join(root,p.output)))directory(root,p.output);
     }
+    if(renders(p.script)){
+      if(!p.destination)throw Error('Missing build destination.');
+      const profile=profileFor(root,p);
+      if((profile===null?null:digest(profile))!==p.profile_sha256)throw Error('Client profile changed. Request new approval.');
+    }
     if(p.destination){
-      if(p.destination!==path.join(root,p.output,'result.txt'))throw Error('Output location changed.');
+      if(p.destination!==path.join(root,p.output,outputName(p.script)))throw Error('Output location changed.');
       fresh(p.destination);
     }
   }
@@ -127,7 +181,7 @@ export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
     const keys=create?['agent_id','script','source','goal']:['agent_id','script','args','output'];
     if(Object.keys(body).some(k=>!keys.includes(k)))throw Error('Unexpected worker field.');
     validateScript(script);
-    checkAgent(agent_id,create);
+    checkAgent(agent_id,create,script);
     const p={agent_id,name:enabled.get(agent_id).name,script,target:path.join(root,script)};
     if(create){
       validate(type,p);
@@ -141,7 +195,12 @@ export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
       validateArgs(script,p.args,p.output);
       directory(root,'workers/custom');
       p.source=readSource(p.target);
-      p.destination=p.args.includes('--dry-run')?null:path.join(root,p.output,'result.txt');
+      p.destination=p.args.includes('--dry-run')?null:path.join(root,p.output,outputName(p.script));
+      if(renders(script)){
+        const profile=profileFor(root,p);
+        p.profile_sha256=profile===null?null:digest(profile);
+        p.files=script===site?['index.html','styles.css','script.js']:['pitch.md'];
+      }
       p.timeout_ms=deadline;
       p.network=false;
     }
@@ -196,17 +255,22 @@ export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
         writeNew(root,'workers/custom',path.basename(p.script),p.source);
         call.output={created:p.target};
       }else{
-        call.output=await runIsolated(p);
+        if(renders(p.script)){
+          const profile=profileFor(root,p);
+          if(profile!==null&&digest(profile)!==p.profile_sha256)throw Error('Client profile changed.');
+          call.output=await renderIsolated(p,profile);
+        }else call.output=await runIsolated(p);
         call.sandbox=call.output.sandbox;
         if(!call.output.error&&p.destination){
           validate(type,p);
-          writeNew(root,p.output,'result.txt',call.output.stdout);
+          if(renders(p.script))publish(root,p,call.output);
+          else writeNew(root,p.output,'result.txt',call.output.stdout);
         }
       }
     }catch(error){call.output={...call.output,error:error.message}}
     const status=call.output.error?'failed':'completed';
     finish(trace,status,call.output);
-    return {id,status,error:call.output.error};
+    return {id,status,error:call.output.error,preview:call.output.preview};
   }
-  return {pending,history,propose,decide};
+  return {pending,history,propose,decide,preview:url=>preview(root,url)};
 }

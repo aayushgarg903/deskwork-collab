@@ -3,7 +3,7 @@ import {buildDailyBrief} from './src/dailyBrief.mjs';
 import {initSprintsTable, createSprint, listSprints, evaluateMissedDays, checkinSprint} from './src/sprints.mjs';
 import {createWorkers} from './src/workers.mjs';
 import {createCloudBoost} from './src/cloudBoost.mjs';
-import {createTeam} from './src/team.mjs';
+import {createTeam,clientBuildIntent} from './src/team.mjs';
 import nightShift from './src/nightShift.js';
 import McpManager from './src/mcpManager.js';
 import {draftWorkflow} from './planner.mjs';
@@ -157,6 +157,11 @@ async function command(message,manual=null){
      trace.tool_calls.push({tool:'sprints.list',arguments:{today},output:active.length+' active'});
      finish('Completed',text);
      return {intent:'answer_question',text,trace_id:trace.id};
+   }
+   const build=!manual&&clientBuildIntent(message);
+   if(build){
+     const proposal=await workers.propose('run_worker',build);
+     return {...proposal,intent:'run_worker',text:'Review the offline build for '+build.output+'. Nothing will be published or sent.'};
    }
    const context=commandContext();
    const input=message.trim();
@@ -369,6 +374,24 @@ async function decide(id,approve){
 for(const run of db.prepare('SELECT id FROM runs').all())if(!readTrace(run.id))runTrace(run.id);
 http.createServer(async(req,res)=>{try{
  if(req.headers.host!==host)throw Error('Invalid host');const send=(type,body)=>{res.setHeader('Content-Type',type);res.setHeader('Cache-Control','no-store');res.end(body)};
+ if(req.method==='GET'&&req.url.startsWith('/preview/')){
+   try{
+     const {slug,type,body}=workers.preview(req.url);
+     // Opaque document origin: generated JS cannot read the dashboard or use its permissions.
+     const assets='http://'+host+'/preview/'+slug+'/';
+     res.setHeader('Content-Security-Policy',[
+       "sandbox allow-scripts","default-src 'none'","base-uri 'none'","form-action 'none'",
+       "frame-ancestors 'none'",'style-src '+assets,'script-src '+assets,'img-src '+assets
+     ].join('; '));
+     res.setHeader('X-Content-Type-Options','nosniff');
+     res.setHeader('Referrer-Policy','no-referrer');
+     res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+     return send(type,body);
+   }catch{
+     res.statusCode=404;
+     return send('text/plain','Preview unavailable');
+   }
+ }
  if(req.method==='GET'&&req.url==='/'){let html=fs.readFileSync(path.join(here,'dashboard.html'),'utf8');return send('text/html; charset=utf-8',html.replace(/setInterval\(\(\)=>\{let n=new Date\(\)[\s\S]*?<\/script>/,'</script><script src="/live.js"></script>'))}
  if(req.method==='GET' && ['/look-theme.css','/look-theme.js'].includes(req.url))
    return send(req.url.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8',fs.readFileSync(path.join(here,req.url.slice(1))));

@@ -164,3 +164,23 @@ export function createTeam(db,{mcp,storeTrace,readTrace,generate}){
   }
   return {state,pending,toggle,draft,decide};
 }
+
+// Only direct build requests enter the approval queue. Leave planning and
+// named workflow commands to the existing router.
+export function clientBuildIntent(message){
+  const input=message.trim().toLowerCase().replace(/^(?:please |can you |could you )+/,'');
+  if(!/^(build|create|generate|make|draft|write)\s/.test(input))return null;
+  const site=/\b(?:website|web site|site)\b/.test(input);
+  const pitch=/\bpitch\b/.test(input);
+  if(!site&&!pitch)return null;
+  const sample=/\b(sample|demo|fictional)\b/.test(input.split('clients/')[0]);
+  const explicit=input.match(/(?:^|\s)clients\/([a-z0-9][a-z0-9_-]{0,62})(?:\/profile\.json)?[.!]?$/);
+  const named=input.match(/\b(?:for|slug)\s+(?:client\s+)?([a-z0-9][a-z0-9_-]{0,62})[.!]?$/);
+  if(input.includes('/')&&!explicit)throw Error('Use clients/<slug> or clients/<slug>/profile.json.');
+  const slug=explicit?.[1]||named?.[1]||(sample?'sample-dental-clinic':null);
+  if(!slug)throw Error('Specify the client folder, for example clients/fern-dental, or request a sample.');
+  const output='clients/'+slug;
+  const script='workers/custom/'+(pitch?'pitch_generator.py':'site_builder.py');
+  const args=[...(sample?['--sample']:['--profile',output+'/profile.json']),'--out',output+(pitch?'/pitch.md':'/site')];
+  return {script,args,output,agent_id:'agent_builder'};
+}

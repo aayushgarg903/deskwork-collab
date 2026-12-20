@@ -343,6 +343,19 @@ async function showTrace(root,id){
   try{
     const trace=await api('traces/'+encodeURIComponent(id));
     root.replaceChildren();
+    const build=trace.tool_calls?.find(call=>call.tool==='run_worker'&&
+      call.arguments?.script==='workers/custom/site_builder.py');
+    const href=build?.output?.preview;
+    if(trace.result.status==='completed' && /^\/preview\/[a-z0-9][a-z0-9_-]{0,62}\/$/.test(href)){
+      const link=document.createElement('a');
+      link.href=href;
+      link.textContent='Open Preview';
+      link.className='accent';
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      link.style.cssText='display:inline-block;padding:8px 14px;border-radius:8px;text-decoration:none';
+      root.append(link);
+    }
     for(const [label,key] of traceBlocks){
       const heading=document.createElement('h3');
       heading.textContent=label;
@@ -393,7 +406,7 @@ el('localChat').onsubmit=async event=>{
     details.innerHTML='<summary>How Jerry did this</summary><section></section>';
     details.ontoggle=()=>{if(details.open)showTrace(details.querySelector('section'),result.trace_id)};
     response.append(details);
-    if(result.pending_approval?.type==='agent_plan'){
+    if(['agent_plan','run_worker'].includes(result.pending_approval?.type)){
       await refreshHireInbox();
       hireInbox.scrollIntoView({block:'nearest'});
     }else if(result.pending_approval){
@@ -828,6 +841,7 @@ function workerCard(record){
       try{
         const result=await api(action,{id:record.id,type:record.type});
         if(result.status==='failed')alert(result.error+' See trace for details.');
+        if(result.status==='completed' && result.preview)inspectPlan(record.id);
       }finally{await syncTeam()}
     });
     if(action==='approve')button.className='accent';

@@ -74,3 +74,17 @@ export function runIsolated({script,source,args}){
     });
   });
 }
+
+// Pass immutable bytes through the existing read-only entry channel on both
+// platforms. No profile data on the command line or writable directory mount.
+export async function renderIsolated(request,profile){
+  const encoded=Buffer.from(request.source).toString('base64');
+  const input=profile===null?'None':"b64decode('"+Buffer.from(profile).toString('base64')+"')";
+  const source=[
+    'from base64 import b64decode',
+    'worker = {"__name__": "deskwork_bundle", "__file__": __file__}',
+    "exec(compile(b64decode('"+encoded+"'), __file__, 'exec'), worker)",
+    "raise SystemExit(worker['main'](bundle=True, profile_bytes="+input+"))"
+  ].join('\n');
+  return runIsolated({...request,source});
+}

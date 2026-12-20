@@ -20,7 +20,8 @@ const data = path.join(root,'data');
 const workspace=fs.realpathSync.native(root);
 const workerFolder=path.join(workspace,'workers','custom');
 fs.mkdirSync(workerFolder,{recursive:true});
-fs.copyFileSync(path.join(app,'workers','custom','gmaps_scraper.py'),path.join(workerFolder,'gmaps_scraper.py'));
+for(const file of ['gmaps_scraper.py','site_builder.py','pitch_generator.py'])
+  fs.copyFileSync(path.join(app,'workers','custom',file),path.join(workerFolder,file));
 // Keep the Windows runtime lookup isolated on hosts without LOCALAPPDATA.
 process.env.LOCALAPPDATA ||= root;
 const ollama = 'http://localhost:11434';
@@ -574,6 +575,72 @@ async function main(){
     await assert.rejects(api('workers/create',create),/Unsafe/);
     fs.unlinkSync(folder);
     fs.renameSync(folder+'-original',folder);
+  });
+  await test('Website and pitch · approval, isolated build, local preview and containment',async()=>{
+    const slug='sample-dental-clinic',client=path.join(workspace,'clients',slug);
+    const target=path.join(client,'site','index.html');
+    const preview='/preview/'+slug+'/';
+    const decide=({id,type})=>({id,type});
+    const rawStatus=route=>new Promise((resolve,reject)=>{
+      // fetch normalizes dot segments before sending, so use a raw request path.
+      require('node:http').get(base,{path:route},res=>{
+        res.resume();
+        resolve(res.statusCode);
+      }).on('error',reject);
+    });
+    assert(!fs.existsSync(client));
+    try{
+      const response=await api('jerry/command',{message:'Build a sample dental clinic website'});
+      const card=response.pending_approval;
+      assert.equal(card?.type,'run_worker',response.text);
+      assert(card.preview.includes('workers/custom/site_builder.py'));
+      assert(card.preview.includes('--sample'));
+      assert(card.preview.includes('clients/'+slug+'/site'));
+      assert.equal(fs.existsSync(client),false);
+      assert.equal(await rawStatus(preview),404);
+      const approved=await api('approve',decide(card));
+      const trace=await api('traces/'+card.id);
+      assert.equal(approved.status,'completed',JSON.stringify(trace.tool_calls));
+      assert.equal(approved.preview,preview);
+      assert.equal(trace.permission_check,'approved_by_user');
+      assert.equal(trace.tool_calls[0].output.preview,preview);
+      assert(trace.tool_calls[0].sandbox);
+      await assert.rejects(api('approve',decide(card)),/resolved/);
+      const html=fs.readFileSync(target,'utf8');
+      assert.match(html,/Fern Dental Studio/);
+      const page=await fetch(base+preview);
+      assert.equal(page.status,200);
+      assert.equal(await page.text(),html);
+      assert.match(page.headers.get('content-type'),/^text\/html/);
+      assert.match(page.headers.get('content-security-policy'),/sandbox allow-scripts/);
+      assert(!page.headers.get('content-security-policy').includes('allow-same-origin'));
+      for(const file of ['styles.css','script.js'])assert.equal(await rawStatus(preview+file),200);
+      for(const bad of ['../../server.mjs','%2e%2e/%2e%2e/server.mjs','..%5Cprofile.json','../pitch.md','profile.json']){
+        assert([400,403,404].includes(await rawStatus(preview+bad)));
+      }
+      const alias=path.join(client,'site','alias');
+      fs.symlinkSync(client,alias,'junction');
+      assert.equal(await rawStatus(preview+'alias/site/index.html'),404);
+      fs.unlinkSync(alias);
+      const req={agent_id:'agent_builder',script:'workers/custom/site_builder.py',output:'clients/'+slug};
+      await assert.rejects(api('workers/run',{...req,args:['--sample','--out','clients/other/site']}),/exact/);
+      await assert.rejects(api('workers/run',{...req,args:['--sample','--out',req.output+'/site','--force']}),/exact/);
+      const profile=path.join(client,'profile.json');
+      fs.writeFileSync(profile,JSON.stringify({business:{name:'Test Dental'}}));
+      const pitch=()=>api('jerry/command',{message:'Generate a client pitch for clients/'+slug});
+      const first=(await pitch()).pending_approval;
+      assert(!fs.existsSync(path.join(client,'pitch.md')));
+      fs.appendFileSync(profile,' ');
+      await assert.rejects(api('approve',decide(first)),/profile changed/);
+      await api('reject',decide(first));
+      const next=(await pitch()).pending_approval;
+      assert.equal((await api('approve',decide(next))).status,'completed');
+      assert.match(fs.readFileSync(path.join(client,'pitch.md'),'utf8'),/Test Dental/);
+      assert.equal(await rawStatus(preview+'../pitch.md'),404);
+    }finally{
+      fs.rmSync(client,{recursive:true,force:true});
+    }
+    assert(!fs.existsSync(client));
   });
   for(const table of ['workflows','runs','pending_approval']){
     if(!failures)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);

@@ -138,13 +138,14 @@ def sample_profile():
     }
 
 
-def load_profile(profile: Path | None, sample: bool):
+def load_profile(profile: Path | None, sample: bool, profile_bytes=None):
     if profile is None:
         if not sample:
             raise BuildError("--profile is required unless --sample is selected.")
         return sample_profile()
     try:
-        data = json.loads(read_bounded(profile, MAX_PROFILE).decode("utf-8-sig"))
+        raw = profile_bytes if profile_bytes is not None else read_bounded(profile, MAX_PROFILE)
+        data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise BuildError("Invalid UTF-8 profile JSON.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("business"), dict):
@@ -499,7 +500,7 @@ def write_files(out: Path, files: dict, force: bool):
                     os.unlink(temporary)
 
 
-def main(argv=None):
+def main(argv=None, *, bundle=False, profile_bytes=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", help="clients/<slug>/profile.json")
     parser.add_argument("--out", required=True, help="clients/<slug>/site")
@@ -514,11 +515,15 @@ def main(argv=None):
         if profile is not None and profile != out.parent / "profile.json":
             raise BuildError("Profile must be profile.json in the same client directory as the site.")
         validate_skill(args.skill)
-        data = load_profile(profile, args.sample)
+        data = load_profile(profile, args.sample, profile_bytes)
         warnings = [clean(item, 300) for item in data.get("warnings", [])[:20] if isinstance(item, str)] if isinstance(data.get("warnings"), list) else []
-        images = collect_images(out.parent, data, args.sample, warnings)
+        images = [] if bundle else collect_images(out.parent, data, args.sample, warnings)
         files = {"index.html": make_site(data, images, warnings), "styles.css": CSS, "script.js": JS}
         files.update({img["path"]: img["content"] for img in images})
+        if bundle:
+            # No host paths are mounted. The broker publishes only verified text files.
+            print(json.dumps({name: body.decode("utf-8") for name, body in files.items()}))
+            return 0
         preflight(out, files, args.force)
         if not args.dry_run:
             write_files(out, files, args.force)
