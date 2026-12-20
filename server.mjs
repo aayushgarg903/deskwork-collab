@@ -1,3 +1,4 @@
+import {initSprintsTable, createSprint, listSprints, evaluateMissedDays, checkinSprint} from './src/sprints.mjs';
 import {createWorkers} from './src/workers.mjs';
 import {createCloudBoost} from './src/cloudBoost.mjs';
 import {createTeam} from './src/team.mjs';
@@ -17,6 +18,13 @@ const port=Number(process.env.DESKWORK_PORT||4381), host='127.0.0.1:'+port;
 const data=process.env.DESKWORK_DATA||path.join(process.env.LOCALAPPDATA,'Deskwork');
 fs.mkdirSync(data,{recursive:true});
 const db=new DatabaseSync(path.join(data,'workspace.sqlite'));
+initSprintsTable(db);
+function sprintDay(){
+ const now=new Date();
+ const today=[now.getFullYear(),now.getMonth()+1,now.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+ evaluateMissedDays(db,today);
+ return today;
+}
 const boost=createCloudBoost(db,{localPlan:generatePlan});
 db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, config TEXT NOT NULL); CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,wid TEXT,time INTEGER,trigger TEXT,status TEXT,result TEXT,dest TEXT,day TEXT); CREATE UNIQUE INDEX IF NOT EXISTS schedule_once ON runs(wid,day) WHERE day IS NOT NULL");
 db.exec( `
@@ -106,6 +114,15 @@ async function command(message,manual=null){
    permission_check:'auto_approved',result:{}};
  const finish=(status,summary)=>{trace.result={status,summary:summarize(summary),duration_ms:Date.now()-trace.trigger.timestamp};storeTrace(trace)};
  try{
+   if(!manual && /^check my sprints[?.!]?$/i.test(message.trim())){
+     const today=sprintDay();
+     const active=listSprints(db).filter(s=>s.status==='active');
+     const text=active.map(s=>s.title+' · '+s.completed_days+'/'+s.target_days+' days · '+s.jokers_remaining+' Jokers left · '+(s.last_checkin_date===today?'Checked in':'Due today')).join('\n') || 'No active sprints. Start one on Home.';
+     trace.boss_decision={intent:'answer_question',reason:'Read current sprint progress from SQLite.'};
+     trace.tool_calls.push({tool:'sprints.list',arguments:{today},output:active.length+' active'});
+     finish('Completed',text);
+     return {intent:'answer_question',text,trace_id:trace.id};
+   }
    const context=commandContext();
    const input=message.trim();
    const namedWorkflow=context.workflows.some(w=>w.name && input.toLowerCase().includes(w.name.toLowerCase()));
@@ -318,6 +335,12 @@ for(const run of db.prepare('SELECT id FROM runs').all())if(!readTrace(run.id))r
 http.createServer(async(req,res)=>{try{
  if(req.headers.host!==host)throw Error('Invalid host');const send=(type,body)=>{res.setHeader('Content-Type',type);res.setHeader('Cache-Control','no-store');res.end(body)};
  if(req.method==='GET'&&req.url==='/'){let html=fs.readFileSync(path.join(here,'dashboard.html'),'utf8');return send('text/html; charset=utf-8',html.replace(/setInterval\(\(\)=>\{let n=new Date\(\)[\s\S]*?<\/script>/,'</script><script src="/live.js"></script>'))}
+ if(req.method==='GET' && ['/look-theme.css','/look-theme.js'].includes(req.url))
+   return send(req.url.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8',fs.readFileSync(path.join(here,req.url.slice(1))));
+ if(req.method==='GET'&&req.url==='/api/sprints'){
+   sprintDay();
+   return send('application/json',JSON.stringify(listSprints(db)));
+ }
  if(req.method==='GET'&&req.url==='/live.js')return send('application/javascript',fs.readFileSync(path.join(here,'live.js')));
  if(req.method==='GET'&&req.url==='/api/digest/latest')return send('application/json',JSON.stringify(night.latest()));
  if(req.method==='GET'&&req.url==='/api/opportunities')return send('application/json',JSON.stringify(night.opportunities()));
@@ -362,6 +385,12 @@ http.createServer(async(req,res)=>{try{
  req.setEncoding('utf8');
  let raw='';for await(const part of req){raw+=part;if(raw.length>(workerType==='create_worker'?140000:16384))throw Error('Request too large')}
  let b;try{b=JSON.parse(raw)}catch{throw Error('Invalid JSON request');}
+ if(req.url==='/api/sprints'){
+   if(typeof b?.title!=='string'||b.title.length>120)throw Error('Enter a title up to 120 characters.');
+   return send('application/json',JSON.stringify(createSprint(db,{agent_id:'personal',...b})));
+ }
+ const sprintMatch=req.url.match(/^\/api\/sprints\/([a-f0-9-]+)\/checkin$/);
+ if(sprintMatch)return send('application/json',JSON.stringify(checkinSprint(db,sprintMatch[1],sprintDay())));
  if(workerType)return send('application/json',JSON.stringify(await workers.propose(workerType,b)));
  if(req.url==='/api/settings/ai-boost')return send('application/json',JSON.stringify(boost.save(b)));
  if(req.url==='/api/digest/generate')return send('application/json',JSON.stringify(await night.generate()));

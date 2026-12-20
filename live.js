@@ -271,7 +271,6 @@ el('boostForm').onsubmit=async event=>{
 aiPanel.addEventListener('close',()=>{boostLoading++;el('boostKey').value=''});
 const aiButton=document.createElement('button');
 aiButton.className='sidebtn';
-aiButton.textContent='◈　Local AI';
 quickReels.before(aiButton);
 async function updateAI(){
   try{
@@ -296,7 +295,28 @@ ask=function(){
   updateAI();
   el('question').focus();
 };
-aiButton.onclick=ask;
+const lookHost=document.createElement('div');
+boostCard.after(lookHost);
+window.DeskworkLook.mountPanel(lookHost);
+aiButton.textContent='◈　Local AI / Settings';
+aiButton.onclick=()=>{
+  ask();
+  lookHost.scrollIntoView({block:'start'});
+};
+const chips=document.createElement('div');
+chips.className='promptChips';
+for(const message of ['Check my sprints','Plan a dental clinic website','Hire a new specialist']){
+  const chip=document.createElement('button');
+  chip.type='button';
+  chip.textContent=message;
+  chip.onclick=()=>{
+    if(el('sendQuestion').disabled)return;
+    el('question').value=message;
+    el('localChat').requestSubmit();
+  };
+  chips.append(chip);
+}
+el('localChat').prepend(chips);
 el('closeAi').onclick=()=>aiPanel.close();
 el('openBuilder').onclick=()=>{
   aiPanel.close();
@@ -308,7 +328,7 @@ el('openBuilder').onclick=()=>{
 setInterval(()=>{if(aiPanel.open)updateAI()},5000);
 const discoHistory=document.createElement('section');
 el('localChat').before(discoHistory);
-el('localChat').querySelector('button').textContent='Send';
+el('sendQuestion').textContent='Send';
 el('question').placeholder='Ask about a run or say “Run [workflow name]”';
 el('localAnswer').remove();
 const inspector=document.createElement('dialog');
@@ -585,6 +605,13 @@ render=function(){
   strip.innerHTML='<div class="row"><h2>Overnight</h2><small></small></div><ul></ul>';
   strip.querySelector('.row').append(actionButton('Refresh Digest',()=>fillOvernight(strip,true)));
   el('view').prepend(strip);
+  const sprints=document.createElement('section');
+  sprints.id='sprints';
+  sprints.className='surface';
+  sprints.innerHTML='<div class="row"><h2>Sprints</h2><button>＋ New sprint</button></div><div class="sprintGrid" aria-live="polite"></div>';
+  sprints.querySelector('button').onclick=()=>el('sprintDialog').showModal();
+  el('ops').before(sprints);
+  refreshSprints();
   fillOvernight(strip).catch(error=>{strip.querySelector('small').textContent=error.message});
   const cards=el('cards');
   if(!cards)return;
@@ -805,3 +832,61 @@ function workerCard(record){
   card.append(actionButton('Trace',()=>inspectPlan(record.id)));
   return card;
 }
+
+el('sprintForm').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget, submit=form.querySelector('.accent');
+  submit.disabled=true;
+  try{
+    const data=Object.fromEntries(new FormData(form));
+    await api('sprints',{...data,target_days:Number(data.target_days),jokers_total:Number(data.jokers_total)});
+    form.reset();
+    el('sprintDialog').close();
+    await refreshSprints();
+  }catch(error){alert(error.message)}
+  finally{submit.disabled=false}
+};
+let sprintRequest=0;
+async function refreshSprints(){
+  const grid=document.querySelector('#sprints .sprintGrid');
+  if(!grid)return;
+  const request=++sprintRequest;
+  try{
+    const rows=await api('sprints');
+    if(request!==sprintRequest||!grid.isConnected)return;
+    const today=new Date().toLocaleDateString('sv-SE');
+    const active=rows.filter(row=>row.status==='active');
+    const cards=active.map(row=>{
+      const card=document.createElement('article');
+      const done=row.last_checkin_date===today;
+      card.innerHTML='<div class="row"><b></b><span class="joker">✦ '+row.jokers_remaining+' Joker'+(row.jokers_remaining===1?'':'s')+'</span></div>'+
+        '<progress aria-label="Sprint progress" value="'+row.completed_days+'" max="'+row.target_days+'"></progress>'+
+        '<div class="row"><small>'+row.completed_days+' / '+row.target_days+' days · '+row.difficulty+'</small><button class="accent"></button></div>';
+      card.querySelector('b').textContent=row.title;
+      const button=card.querySelector('button');
+      button.textContent=done?'Checked in ✓':'Check In';
+      button.disabled=done;
+      button.onclick=async()=>{
+        button.disabled=true;
+        try{await api('sprints/'+row.id+'/checkin',{});await refreshSprints()}
+        catch(error){button.disabled=false;alert(error.message)}
+      };
+      return card;
+    });
+    grid.replaceChildren(...cards);
+    if(!active.length)grid.textContent='No active sprints. Set a daily goal to get started.';
+    const closed=rows.filter(row=>row.status!=='active');
+    if(closed.length){
+      const history=document.createElement('details');
+      history.innerHTML='<summary>Past sprints ('+closed.length+')</summary>';
+      for(const row of closed){
+        const line=document.createElement('p');
+        line.textContent=row.title+' · '+row.status+' · '+row.completed_days+'/'+row.target_days+' days';
+        history.append(line);
+      }
+      grid.append(history);
+    }
+  }catch(error){if(request===sprintRequest)grid.textContent=error.message}
+}
+window.addEventListener('focus',refreshSprints);
+setInterval(refreshSprints,60000);

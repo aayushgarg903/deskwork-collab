@@ -34,7 +34,21 @@ h1{font-size:30px;letter-spacing:-1.2px;margin:3px 0 0}
 .hireCard{border:1px solid #aa855c77;margin:12px 0}.hireCard button{margin:10px 8px 0 0}
 .hireCard pre{white-space:pre-wrap;max-height:280px;overflow:auto}.hireCard summary{cursor:pointer;color:var(--amber)}
 #teamTab{display:block;text-align:left;width:100%;margin:4px 0}
-</style><aside><strong><span class="brandmark">◈</span>Deskwork</strong><small>WORKSPACE</small><nav id="nav"></nav><button id="teamTab" class="sidebtn">◇　AI Team</button><small>OPERATIONS</small><button class="sidebtn" onclick="openOps()">☷　Run history</button><small>TOOLS</small><button class="sidebtn" onclick="builder()">＋　Workflow builder</button><button class="sidebtn" onclick="ask()">✦　Draft assistant</button><div class="sidefoot">●　Local workspace</div></aside><main><header><span>Personal workspace　/　<span id="crumb"></span></span><div class="tools"><div class="searchbox"><input id="lookup" type="search" aria-label="Search workflows" placeholder="Search workflows…"><div id="matches" hidden></div></div><button onclick="ask()">✦　Ask Jerry</button><button class="accent" id="create">＋ New workflow</button></div></header><section id="view"></section></main>
+</style>
+<link rel="stylesheet" href="/look-theme.css">
+<script src="/look-theme.js"></script>
+<dialog id="sprintDialog">
+ <form id="sprintForm">
+  <div class="row"><h2>New sprint</h2><button type="button" onclick="this.closest('dialog').close()" aria-label="Close">×</button></div>
+  <label>Daily goal<input name="title" required maxlength="120" placeholder="Solve one DSA problem"></label>
+  <label>Target days<input type="number" name="target_days" min="1" value="7" required></label>
+  <label>Difficulty<select name="difficulty"><option>easy</option><option selected>steady</option><option>bold</option></select></label>
+  <label>Jokers<input type="number" name="jokers_total" min="0" value="1" required></label>
+  <p>Each Joker protects one missed day after your first check-in. Only check-ins count toward your goal.</p>
+  <button class="accent">Start sprint</button>
+ </form>
+</dialog>
+<aside><strong><span class="brandmark">◈</span>Deskwork</strong><small>WORKSPACE</small><nav id="nav"></nav><button id="teamTab" class="sidebtn">◇　AI Team</button><small>OPERATIONS</small><button class="sidebtn" onclick="openOps()">☷　Run history</button><small>TOOLS</small><button class="sidebtn" onclick="builder()">＋　Workflow builder</button><button class="sidebtn" onclick="ask()">✦　Draft assistant</button><div class="sidefoot">●　Local workspace</div></aside><main><header><span>Personal workspace　/　<span id="crumb"></span></span><div class="tools"><div class="searchbox"><input id="lookup" type="search" aria-label="Search workflows" placeholder="Search workflows…"><div id="matches" hidden></div></div><button onclick="ask()">✦　Ask Jerry</button><button class="accent" id="create">＋ New workflow</button></div></header><section id="view"></section></main>
 <dialog id="hireDialog"><form id="hireForm">
 <div class="row"><h2>Hire a specialist</h2><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div>
 <label>Name<input name="name" required maxlength="64" placeholder="Website specialist"></label>
