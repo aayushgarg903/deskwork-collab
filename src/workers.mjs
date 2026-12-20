@@ -197,6 +197,7 @@ export function createWorkers(db,{workspace,storeTrace,readTrace,generate}){
         call.output={created:p.target};
       }else{
         call.output=await runIsolated(p);
+        call.sandbox=call.output.sandbox;
         if(!call.output.error&&p.destination){
           validate(type,p);
           writeNew(root,p.output,'result.txt',call.output.stdout);

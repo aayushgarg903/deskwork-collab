@@ -33,16 +33,20 @@ Use **View trace** to inspect the decision.
 
 ## Secure Builder execution
 
-On Windows the runner requires **WSL 2** with a trusted default Linux distribution.
+On Windows the runner prefers **WSL 2** with a trusted default Linux distribution.
+When WSL or bubblewrap is unavailable, Deskwork stages reviewed code and a local runtime
+in a fresh **Windows AppContainer** with no network capabilities. A Job Object blocks
+child processes and kills the worker on timeout. The native Python path requires a
+standard per-user Python installation under LOCALAPPDATA, and the helper uses the
+Windows .NET Framework C# compiler. Trace block 3 identifies the backend as
+windows-restricted-process, wsl-bubblewrap, or linux-bubblewrap.
 Use a current Debian distribution with unprivileged user namespaces available.
 Install the local sandbox tools inside Linux (including WSL). The Linux host
 uses the running Node binary. WSL uses its own /usr/bin/node and /usr/bin/python3.
 
     sudo apt install bubblewrap util-linux coreutils python3 nodejs
 
-Bubblewrap must support --disable-userns and --ro-bind-data. If user namespaces
-or the sandbox tools are unavailable, execution fails closed. Do not disable
-host security controls. The dashboard and script review work without WSL.
+Bubblewrap must support --disable-userns and --ro-bind-data. If neither sandbox can initialize, the worker fails closed.
 
 1. Hire or enable a specialist. In **AI Team → Worker request**, select Builder
    and supply a short goal for local Ollama or paste exact Python or Node source.
@@ -62,11 +66,10 @@ The bundled collector supports only offline validation in the dashboard. The
 standalone live collection and browser modes are outside this permission.
 Dry runs leave client files untouched. For other successful runs, the backend
 exclusively creates `clients/<slug>/result.txt` from stdout. Direct host writes
-and general workflow-folder exports are unavailable. The sandbox has no network
-connection, host workspace mount or inherited application credentials. It
-receives the reviewed bytes over stdin, runs with read-only runtime libraries
-and limits CPU, address space, elapsed time (60 seconds) and combined output
-(64 KiB). Use **Recent delegations → View trace** to inspect stdout and stderr.
+and general workflow-folder exports are unavailable. Bubblewrap receives code
+over stdin. Windows runs a read-only staged copy. Both runners scrub application
+credentials, restrict network access, and cap execution at 60 seconds and
+combined output at 64 KiB. Use **Recent delegations → View trace** to inspect stdout and stderr.
 
 Trust the OS, installed runtimes, WSL distribution and Deskwork workspace owner.
 Keep workspace directories private and avoid sharing them with concurrent local

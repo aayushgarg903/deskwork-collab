@@ -1,4 +1,5 @@
-import {spawn} from 'node:child_process';
+import {windowsWorker} from './windowsSandbox.mjs';
+import {spawn,spawnSync} from 'node:child_process';
 import path from 'node:path';
 
 export const deadline=60000;
@@ -9,6 +10,13 @@ const limit=64*1024;
 export function runIsolated({script,source,args}){
   const windows=process.platform==='win32';
   if(!windows && process.platform!=='linux')throw Error('Worker sandbox requires Linux or WSL 2.');
+  if(windows){
+    const wsl=path.join(process.env.SystemRoot,'System32','wsl.exe');
+    const probe=spawnSync(wsl,['--exec','/usr/bin/test','-x','/usr/bin/bwrap'],
+      {timeout:3000,windowsHide:true,shell:false,stdio:'ignore'});
+    if(probe.status!==0)return windowsWorker({script,source,args},deadline);
+  }
+  const sandbox=windows?'wsl-bubblewrap':'linux-bubblewrap';
   const python=script.endsWith('.py');
   const runtime=python?'/usr/bin/python3':windows?'/usr/bin/node':process.execPath;
   const binary=python?'/usr/bin/python3':'/usr/bin/node';
@@ -61,7 +69,7 @@ export function runIsolated({script,source,args}){
     child.stdin.end(source);
     child.once('close',(code,signal)=>{
       clearTimeout(timer);
-      resolve({code,signal,stdout:Buffer.concat(buffers.stdout).toString(),
+      resolve({sandbox,code,signal,stdout:Buffer.concat(buffers.stdout).toString(),
         stderr:Buffer.concat(buffers.stderr).toString(),error:failure||(code===0?'':'Sandbox or worker failed')});
     });
   });

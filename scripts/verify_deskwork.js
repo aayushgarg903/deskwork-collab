@@ -485,9 +485,17 @@ async function main(){
     await api('approve',decision(hire));
     const agent_id=JSON.parse(hire.preview).specialist.id;
     const script='workers/custom/verification.js';
+    const privateFile=path.join(root,'private-canary.txt');
+    fs.writeFileSync(privateFile,'outside worker staging');
     const source=[
       "const fs=require('node:fs');",
-      "if(process.env.DESKWORK_DATA || fs.existsSync('/etc/passwd'))process.exit(2);",
+      "const canary="+JSON.stringify(privateFile)+";",
+
+      "try{fs.readFileSync(canary);process.exit(5)}catch{}",
+      "try{fs.writeFileSync('escape.txt','bad');process.exit(6)}catch{}",
+      "const cp=require('node:child_process');",
+      "if(process.platform==='win32' ){try{if(cp.spawnSync(process.execPath,['--version'],{shell:false,timeout:2000}).status===0)process.exit(7)}catch{}}",
+      "if(process.env.DESKWORK_DATA)process.exit(2);try{if(fs.existsSync('/etc/passwd'))process.exit(2)}catch{}",
       "const wrote=(()=>{try{fs.writeFileSync('/clients/escape','bad');return true}catch{return false}})();",
       "if(wrote)process.exit(3);",
       "console.error('isolated');console.log('verified');"
@@ -525,6 +533,9 @@ async function main(){
     assert.equal(executed.status,'completed',JSON.stringify(customTrace.tool_calls));
     assert.equal(fs.readFileSync(dest,'utf8'),'verified\n');
     assert.equal(customTrace.tool_calls[0].output.stderr,'isolated\n');
+    const sandbox=customTrace.tool_calls[0].sandbox;
+    assert((process.platform==='win32'?['windows-restricted-process','wsl-bubblewrap']:['linux-bubblewrap']).includes(sandbox));
+    assert.equal(sandbox,customTrace.tool_calls[0].output.sandbox);
     await assert.rejects(api('workers/run',run),/exists/);
     const rejected=(await api('workers/create',{...create,script:'workers/custom/reject.py',source:'print(1)'})).pending_approval;
     await api('reject',decision(rejected));
