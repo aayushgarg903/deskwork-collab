@@ -604,12 +604,16 @@ render=function(){
   strip.className='surface';
   strip.innerHTML='<div class="row"><h2>Overnight</h2><small></small></div><ul></ul>';
   strip.querySelector('.row').append(actionButton('Refresh Digest',()=>fillOvernight(strip,true)));
-  el('view').prepend(strip);
+  const brief=document.createElement('section');
+  brief.className='surface';
+  brief.id='dailyBrief';
+  brief.setAttribute('aria-label','Daily Brief');
+  el('view').prepend(brief,strip);
   const sprints=document.createElement('section');
   sprints.id='sprints';
   sprints.className='surface';
   sprints.innerHTML='<div class="row"><h2>Sprints</h2><button>＋ New sprint</button></div><div class="sprintGrid" aria-live="polite"></div>';
-  sprints.querySelector('button').onclick=()=>el('sprintDialog').showModal();
+  sprints.querySelector('button').onclick=openSprintDialog;
   el('ops').before(sprints);
   refreshSprints();
   fillOvernight(strip).catch(error=>{strip.querySelector('small').textContent=error.message});
@@ -833,21 +837,95 @@ function workerCard(record){
   return card;
 }
 
-el('sprintForm').onsubmit=async event=>{
-  event.preventDefault();
-  const form=event.currentTarget, submit=form.querySelector('.accent');
-  submit.disabled=true;
+async function refreshBrief(){
+  const panel=el('dailyBrief');
+  if(!panel)return;
+  const request=++briefRequest;
   try{
-    const data=Object.fromEntries(new FormData(form));
-    await api('sprints',{...data,target_days:Number(data.target_days),jokers_total:Number(data.jokers_total)});
+    const brief=await api('daily-brief');
+    if(!panel.isConnected||request!==briefRequest)return;
+    const key=JSON.stringify(brief);
+    if(panel.dataset.state===key)return;
+    panel.dataset.state=key;
+    panel.innerHTML='<div class="row"><h2>Daily Brief</h2><small></small></div><ol></ol><div class="promptChips" aria-label="Ask Jerry"></div>';
+    panel.querySelector('small').textContent=brief.greeting;
+    const list=panel.querySelector('ol');
+    for(const text of brief.topPriorities){
+      const item=document.createElement('li');
+      item.textContent=text;
+      list.append(item);
+    }
+    if(!brief.topPriorities.length)list.replaceWith('Nothing needs your attention right now.');
+    if(brief.streakAlert){
+      const alert=document.createElement('p');
+      alert.className='joker';
+      alert.style.whiteSpace='normal';
+      alert.textContent=brief.streakAlert;
+      panel.querySelector('.promptChips').before(alert);
+    }
+    for(const question of brief.quickChips){
+      const button=document.createElement('button');
+      button.textContent=question;
+      button.onclick=()=>{
+        ask();
+        if(el('sendQuestion').disabled)return;
+        el('question').value=question;
+        el('localChat').requestSubmit();
+        discoHistory.lastElementChild?.scrollIntoView({block:'center'});
+      };
+      panel.querySelector('.promptChips').append(button);
+    }
+  }catch(error){
+    if(request===briefRequest){
+      delete panel.dataset.state;
+      panel.textContent='Daily Brief unavailable. '+error.message;
+    }
+  }
+}
+let briefRequest=0;
+const presetArea=document.createElement('section');
+presetArea.innerHTML='<h3>Start from a preset</h3><div class="promptChips"></div><small>Or customize your own sprint below.</small>';
+el('sprintForm').querySelector('label').before(presetArea);
+async function openSprintDialog(){
+  const dialog=el('sprintDialog');
+  dialog.showModal();
+  dialog.scrollTop=0;
+  const buttons=presetArea.querySelector('.promptChips');
+  buttons.textContent='Loading presets…';
+  try{
+    const presets=await api('sprints/presets');
+    buttons.replaceChildren();
+    for(const preset of presets){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=preset.title;
+      button.title=preset.difficulty+' · '+preset.target_days+' days · '+preset.jokers_total+' Jokers';
+      button.onclick=()=>startSprint(preset);
+      buttons.append(button);
+    }
+  }catch(error){buttons.textContent='Presets unavailable. '+error.message}
+}
+async function startSprint(data){
+  const form=el('sprintForm'), submit=form.querySelector('.accent');
+  if(submit.disabled)return;
+  const controls=form.querySelectorAll('.accent,.promptChips button');
+  controls.forEach(button=>button.disabled=true);
+  try{
+    await api('sprints',data);
     form.reset();
     el('sprintDialog').close();
     await refreshSprints();
   }catch(error){alert(error.message)}
-  finally{submit.disabled=false}
+  finally{controls.forEach(button=>button.disabled=false)}
+}
+el('sprintForm').onsubmit=async event=>{
+  event.preventDefault();
+  const data=Object.fromEntries(new FormData(event.currentTarget));
+  await startSprint({...data,target_days:Number(data.target_days),jokers_total:Number(data.jokers_total)});
 };
 let sprintRequest=0;
 async function refreshSprints(){
+  refreshBrief();
   const grid=document.querySelector('#sprints .sprintGrid');
   if(!grid)return;
   const request=++sprintRequest;

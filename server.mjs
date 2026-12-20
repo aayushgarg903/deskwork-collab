@@ -1,3 +1,5 @@
+import {SPRINT_PRESETS} from './src/sprintPresets.mjs';
+import {buildDailyBrief} from './src/dailyBrief.mjs';
 import {initSprintsTable, createSprint, listSprints, evaluateMissedDays, checkinSprint} from './src/sprints.mjs';
 import {createWorkers} from './src/workers.mjs';
 import {createCloudBoost} from './src/cloudBoost.mjs';
@@ -108,13 +110,46 @@ function teamState(){
  state.history=state.history.concat(workers.history()).sort((a,b)=>b.created_at-a.created_at).slice(0,30);
  return state;
 }
+function dailyBrief(){
+ const todayDate=sprintDay();
+ const sprints=listSprints(db).filter(s=>s.status==='active');
+ const pendingApprovals=db.prepare(`SELECT status FROM pending_approval WHERE status='pending'
+   UNION ALL SELECT status FROM agent_plans WHERE status='pending'
+   UNION ALL SELECT status FROM worker_approvals WHERE status='pending'`).all();
+ const recentRuns=db.prepare('SELECT status FROM runs WHERE time>=?').all(Date.now()-86400000);
+ return buildDailyBrief({todayDate,sprints,pendingApprovals,recentRuns});
+}
+
+// Keep Home shortcuts read-only, even if the local model is offline.
+const briefAnswers=new Map([
+ ['What should I focus on today?',()=>dailyBrief().topPriorities.join(' ')||'No urgent priorities. Start a sprint on Home to set a goal.'],
+ ['Which streaks need protection today?',()=>dailyBrief().streakAlert||'No streak alerts today.'],
+ ['What is my next sprint check-in?',()=>dailyBrief().topPriorities.find(p=>p.startsWith('Check in for '))||'No check-ins due today.'],
+ ['Which sprint would help me build a daily habit?',()=>'Try '+SPRINT_PRESETS.find(p=>p.difficulty==='easy').title+'. Open New sprint on Home to start it.'],
+ ['Which pending approvals need my attention first?',()=>{
+   const counts=dailyBrief().topPriorities.find(p=>p.includes('pending approval'));
+   return counts?counts+' Open Needs your attention on Home to review each action before approving.':'No pending approvals.';
+ }],
+ ['What went wrong in my recent runs?',()=>db.prepare(`SELECT json_extract(w.config,'$.name') AS name,r.status,substr(r.result,1,160) AS summary
+    FROM runs r JOIN workflows w ON r.wid=w.id WHERE r.time>=? ORDER BY r.time DESC`).all(Date.now()-86400000)
+    .filter(r=>/\b(failed|interrupted|partial)\b/i.test(r.status)).slice(0,5).map(r=>r.name+' · '+r.status+' · '+r.summary).join('\n')||'No issues in the last 24 hours.'],
+ ['Summarize my latest workflow results.',()=>commandContext().recent_runs.map(r=>r.status+' · '+r.summary).join('\n')||'No recent runs.'],
+ ['List my saved workflows.',()=>commandContext().workflows.map(w=>w.name).join(', ')||'No saved workflows.']
+]);
 async function command(message,manual=null){
  if(typeof message!=='string'||!message.trim()||message.length>1600)throw Error('Enter a command of up to 1,600 characters.');
  const trace={id:randomUUID(),trigger:{type:'jerry_command',timestamp:Date.now()},boss_decision:{},tool_calls:[],
    permission_check:'auto_approved',result:{}};
  const finish=(status,summary)=>{trace.result={status,summary:summarize(summary),duration_ms:Date.now()-trace.trigger.timestamp};storeTrace(trace)};
  try{
-   if(!manual && /^check my sprints[?.!]?$/i.test(message.trim())){
+   if(!manual && briefAnswers.has(message.trim())){
+     const text=briefAnswers.get(message.trim())();
+     trace.boss_decision={intent:'answer_question',reason:'Read the requested Daily Brief information locally.'};
+     trace.tool_calls.push({tool:'dailyBrief.answer',arguments:{question:message.trim()},output:summarize(text)});
+     finish('Completed',text);
+     return {intent:'answer_question',text,trace_id:trace.id};
+   }
+   if(!manual && (/^check my sprints[?.!]?$/i.test(message.trim())||message.trim()==='How are my active sprints progressing?')){
      const today=sprintDay();
      const active=listSprints(db).filter(s=>s.status==='active');
      const text=active.map(s=>s.title+' · '+s.completed_days+'/'+s.target_days+' days · '+s.jokers_remaining+' Jokers left · '+(s.last_checkin_date===today?'Checked in':'Due today')).join('\n') || 'No active sprints. Start one on Home.';
@@ -337,6 +372,8 @@ http.createServer(async(req,res)=>{try{
  if(req.method==='GET'&&req.url==='/'){let html=fs.readFileSync(path.join(here,'dashboard.html'),'utf8');return send('text/html; charset=utf-8',html.replace(/setInterval\(\(\)=>\{let n=new Date\(\)[\s\S]*?<\/script>/,'</script><script src="/live.js"></script>'))}
  if(req.method==='GET' && ['/look-theme.css','/look-theme.js'].includes(req.url))
    return send(req.url.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8',fs.readFileSync(path.join(here,req.url.slice(1))));
+ if(req.method==='GET'&&req.url==='/api/sprints/presets')return send('application/json',JSON.stringify(SPRINT_PRESETS));
+ if(req.method==='GET'&&req.url==='/api/daily-brief')return send('application/json',JSON.stringify(dailyBrief()));
  if(req.method==='GET'&&req.url==='/api/sprints'){
    sprintDay();
    return send('application/json',JSON.stringify(listSprints(db)));
