@@ -187,14 +187,23 @@ quickReels.onclick=()=>{builder();el('action').value='reels';el('titleInput').va
 document.querySelector('.sidefoot').before(quickReels);
 
 const aiPanel=document.createElement('dialog');
-aiPanel.innerHTML='<div class="row"><h2>Disco</h2><button id="closeAi" aria-label="Close">×</button></div>'+
-  '<article><div class="row"><b>Qwen3-VL · 2B</b><span id="health">Checking…</span></div>'+
-  '<small id="load"></small><p>Runs on this laptop. No paid AI fallback.</p>'+
-  '<small>Whisper transcribes speech locally. Enable public source lookups separately in each reel workflow.</small></article>'+
-  '<h2>Ask Jerry</h2><form id="localChat"><textarea id="question" required maxlength="1600" rows="6" placeholder="Paste notes to summarize, or ask for a plan…"></textarea>'+
-  '<button class="accent" id="sendQuestion">Ask locally</button></form><pre id="localAnswer" aria-live="polite"></pre>'+
-  '<h2>Workflows</h2><button id="openBuilder">Describe a workflow</button><div id="pendingAI"></div>';
+aiPanel.innerHTML='<div class="row"><h2>Ask Jerry</h2><button id="closeAi" aria-label="Close">×</button></div>'+
+  '<small class="modelBadge" role="status">Qwen3-VL · 2B · <span id="health">Checking…</span></small>'+
+  '<form id="localChat"><textarea id="question" aria-label="Message Jerry" required maxlength="1600" rows="4"></textarea>'+
+  '<button class="accent" id="sendQuestion">Send</button></form>';
 document.body.append(aiPanel);
+
+// Keep settings mounted so state refreshes cannot discard edits or duplicate Look listeners.
+const settingsSelection=Symbol('settings');
+const settingsView=document.createElement('section');
+settingsView.id='settingsView';
+settingsView.hidden=true;
+settingsView.innerHTML='<h1>Settings &amp; Look</h1><article><h2>Local AI</h2>'+
+  '<div class="row"><b>Qwen3-VL · 2B</b><span id="modelState">Checking…</span></div>'+
+  '<small id="load"></small><p>Runs on this laptop. No paid AI fallback.</p>'+
+  '<small>Whisper transcribes speech locally. Enable public source lookups separately in each reel workflow.</small>'+
+  '<div id="pendingAI"></div></article>';
+el('view').after(settingsView);
 const boostCard=document.createElement('article');
 boostCard.innerHTML='<h3>Optional Free Cloud Boost (Heavy Planning &amp; Code)</h3>'+
   '<p>Off by default. If enabled, complex planning prompts and selected resource labels may be sent to the chosen provider. Keep confidential data out of cloud requests. No tools or scripts execute.</p>'+
@@ -209,7 +218,7 @@ boostCard.innerHTML='<h3>Optional Free Cloud Boost (Heavy Planning &amp; Code)</
   '<button id="boostSave" type="submit">Save AI settings</button></form>'+
   '<small id="boostFeedback" aria-live="polite">Checking settings…</small>'+
   '<p><small>Local Ollama is the fallback for quota, network or invalid output. Keys are stored in the local workspace database; protect it and its backups.</small></p>';
-el('localChat').previousElementSibling.before(boostCard);
+settingsView.append(boostCard);
 let boostState=null,boostLoading=0;
 function showBoostState(state){
   boostState=state;
@@ -238,7 +247,7 @@ function updateBoostControls(){
 async function loadBoost(){
   const request=++boostLoading;
   const button=el('boostSave');button.disabled=true;
-  try{const state=await api('settings/ai-boost');if(request===boostLoading&&aiPanel.open)showBoostState(state)}
+  try{const state=await api('settings/ai-boost');if(request===boostLoading&&!settingsView.hidden)showBoostState(state)}
   catch{if(request===boostLoading)el('boostFeedback').textContent='AI boost settings unavailable.'}
   finally{if(request===boostLoading)button.disabled=!boostState}
 }
@@ -268,7 +277,6 @@ el('boostForm').onsubmit=async event=>{
   }catch(error){el('boostFeedback').textContent=error.message}
   finally{el('boostKey').value='';button.disabled=false}
 };
-aiPanel.addEventListener('close',()=>{boostLoading++;el('boostKey').value=''});
 const aiButton=document.createElement('button');
 aiButton.className='sidebtn';
 quickReels.before(aiButton);
@@ -276,33 +284,30 @@ async function updateAI(){
   try{
     const status=await api('ai');
     el('health').textContent=status.ready?'● Ready':'Starting…';
+    el('modelState').textContent=el('health').textContent;
+    if(settingsView.hidden)return;
     el('health').style.color=status.ready?'#a8d9b0':'#f4c98e';
     el('load').textContent=(status.busy?'In use':'Idle')+' · '+status.waiting+' requests waiting';
-    const current=await api('state');
+    const current=flows;
     el('pendingAI').replaceChildren();
     for(const item of current.filter(f=>f.action==='reels')){
       const line=document.createElement('p');
       line.textContent=item.name+' · '+(item.history[0]?.status||'Ready to run');
       el('pendingAI').append(line);
     }
-  }catch{el('health').textContent='Service offline'}
+  }catch{el('modelState').textContent=el('health').textContent='Service offline';el('load').textContent=''}
 }
 ask=function(){
   if(document.querySelector('dialog[open]'))return;
   aiPanel.showModal();
-  loadBoost();
-  refreshHireInbox();
   updateAI();
   el('question').focus();
 };
 const lookHost=document.createElement('div');
 boostCard.after(lookHost);
 window.DeskworkLook.mountPanel(lookHost);
-aiButton.textContent='◈　Local AI / Settings';
-aiButton.onclick=()=>{
-  ask();
-  lookHost.scrollIntoView({block:'start'});
-};
+aiButton.textContent='◈　Settings & Look';
+aiButton.onclick=()=>go(settingsSelection);
 const chips=document.createElement('div');
 chips.className='promptChips';
 for(const message of ['Check my sprints','Plan a dental clinic website','Hire a new specialist']){
@@ -318,19 +323,10 @@ for(const message of ['Check my sprints','Plan a dental clinic website','Hire a 
 }
 el('localChat').prepend(chips);
 el('closeAi').onclick=()=>aiPanel.close();
-el('openBuilder').onclick=()=>{
-  aiPanel.close();
-  builder();
-  el("promptText").value=el("question").value;
-  el('chat').open=true;
-  el('promptText').focus();
-};
-setInterval(()=>{if(aiPanel.open)updateAI()},5000);
+setInterval(()=>{if(aiPanel.open||!settingsView.hidden)updateAI()},5000);
 const discoHistory=document.createElement('section');
 el('localChat').before(discoHistory);
-el('sendQuestion').textContent='Send';
 el('question').placeholder='Ask about a run or say “Run [workflow name]”';
-el('localAnswer').remove();
 const inspector=document.createElement('dialog');
 inspector.innerHTML='<div class="row"><h2>Everything It Does</h2><button aria-label="Close trace">×</button></div><section></section>';
 inspector.querySelector('button').onclick=()=>inspector.close();
@@ -407,6 +403,7 @@ el('localChat').onsubmit=async event=>{
     details.ontoggle=()=>{if(details.open)showTrace(details.querySelector('section'),result.trace_id)};
     response.append(details);
     if(['agent_plan','run_worker'].includes(result.pending_approval?.type)){
+      chatApprovals.add(result.pending_approval.id);
       await refreshHireInbox();
       hireInbox.scrollIntoView({block:'nearest'});
     }else if(result.pending_approval){
@@ -613,23 +610,21 @@ render=function(){
     }
     return;
   }
-  const strip=document.createElement('section');
-  strip.className='surface';
-  strip.innerHTML='<div class="row"><h2>Overnight</h2><small></small></div><ul></ul>';
-  strip.querySelector('.row').append(actionButton('Refresh Digest',()=>fillOvernight(strip,true)));
+  const view=el('view');
+  view.querySelector('.overviewlead')?.remove();
+  view.querySelector('.stats')?.remove();
   const brief=document.createElement('section');
   brief.className='surface';
   brief.id='dailyBrief';
   brief.setAttribute('aria-label','Daily Brief');
-  el('view').prepend(brief,strip);
+  view.prepend(brief);
   const sprints=document.createElement('section');
   sprints.id='sprints';
   sprints.className='surface';
   sprints.innerHTML='<div class="row"><h2>Sprints</h2><button>＋ New sprint</button></div><div class="sprintGrid" aria-live="polite"></div>';
   sprints.querySelector('button').onclick=openSprintDialog;
-  el('ops').before(sprints);
+  brief.after(sprints);
   refreshSprints();
-  fillOvernight(strip).catch(error=>{strip.querySelector('small').textContent=error.message});
   const cards=el('cards');
   if(!cards)return;
   const header=cards.previousElementSibling;
@@ -658,13 +653,14 @@ render=function(){
 // Use a separate selection so no workflow ID can shadow the team view.
 const teamSelection=Symbol('team');
 let teamData={agents:[],pending:[],history:[]},teamRequest=0;
+const chatApprovals=new Set();
 const hireInbox=document.createElement('section');
 const hireStatus=document.createElement('small');
 hireStatus.setAttribute('role','status');
 el('localChat').before(hireStatus,hireInbox);
 async function refreshHireInbox(){
   hireStatus.textContent='';
-  try{await syncTeam()}
+  try{await syncTeam();renderChatApprovals()}
   catch(error){
     hireStatus.textContent=/^(Invalid request|Unknown endpoint)$/.test(error.message)
       ?'Restart Deskwork to load My AI Team approvals.'
@@ -730,22 +726,86 @@ function renderTeam(){
   }
   if(!teamData.history.length)el('teamHistory').textContent='No planning runs yet.';
 }
+const workspaceTools=document.createElement('details');
+workspaceTools.id='workspaceTools';
+workspaceTools.innerHTML='<summary>Workspace &amp; Tools</summary><nav aria-label="Workflows"></nav>';
+const workspaceNav=workspaceTools.querySelector('nav');
+const sidebar=document.querySelector('aside');
+el('teamTab').after(aiButton,workspaceTools);
+for(const item of sidebar.querySelectorAll(':scope > .sidebtn, :scope > small')){
+  if(item===aiButton||item===el('teamTab'))continue;
+  if(item.matches('small')||item.getAttribute('onclick')==='ask()')item.remove();
+  else workspaceTools.append(item);
+}
+const digestPanel=document.createElement('dialog');
+digestPanel.innerHTML='<div class="row"><h2>Overnight digest</h2><button aria-label="Close digest">×</button></div><small></small><ul></ul>';
+document.body.append(digestPanel);
+digestPanel.querySelector('button').onclick=()=>digestPanel.close();
+async function showDigest(generate=false){
+  try{await fillOvernight(digestPanel,generate)}
+  catch(error){digestPanel.querySelector('small').textContent=error.message}
+}
+digestPanel.querySelector('.row').append(actionButton('Refresh Digest',()=>showDigest(true)));
+const digestButton=actionButton('Overnight digest',()=>{digestPanel.showModal();showDigest()});
+digestButton.className='sidebtn';
+workspaceTools.append(digestButton);
+const workspaceStyle=document.createElement('style');
+workspaceStyle.textContent=`
+  #workspaceTools summary{cursor:pointer;list-style:none;font-size:13px;padding:10px 5px}
+  #workspaceTools summary::after{content:' ▾'}
+  #workspaceTools[open] summary::after{content:' ▴'}
+  #workspaceTools nav,.sidebtn[aria-current=page]{background:#ffffff08;border-radius:8px}
+  aside .sidebtn{display:block}
+  #workspaceTools nav{display:block;max-height:32vh;overflow:auto}
+  #workspaceTools nav button{width:100%;white-space:normal}
+  #settingsView{max-width:840px;margin:24px auto}
+  #settingsView[hidden],#view[hidden]{display:none}
+  #dailyBrief,#sprints{margin-top:16px}
+  #dailyBrief{padding:clamp(16px,3vw,32px)}
+  #dailyBrief h1{margin:0 0 16px}
+  .modelBadge{display:inline-block;white-space:nowrap;border:1px solid var(--edge);border-radius:20px;padding:4px 10px;margin-bottom:14px}
+`;
+document.head.append(workspaceStyle);
 const renderWorkspace=render;
 render=function(){
+  const settings=selected===settingsSelection;
+  const entering=settings && settingsView.hidden;
+  if(!settings && !settingsView.hidden){
+    boostLoading++;
+    el('boostKey').value='';
+  }
+  settingsView.hidden=!settings;
+  el('view').hidden=settings;
+  aiButton.setAttribute('aria-current',settings?'page':'false');
   renderWorkspace();
+  workspaceNav.replaceChildren(...Array.from(el('nav').children).slice(1));
+  if(settings){
+    el('crumb').textContent='Settings & Look';
+    if(entering){loadBoost();updateAI()}
+  }
   el('teamTab').setAttribute('aria-current',selected===teamSelection?'page':'false');
   if(selected===teamSelection)renderTeam();
   else if(!selected && teamData.pending.length){
     el('review').querySelector(':scope > p')?.remove();
     el('review').prepend(...teamData.pending.map(hireCard));
   }
+  if(!selected){
+    const ops=el('ops');
+    if(!ops.firstElementChild.querySelector('.entry'))ops.firstElementChild.remove();
+    if(!el('review').querySelector('article,button'))el('review').parentElement.remove();
+    if(!ops.children.length)ops.remove();
+    else if(ops.children.length===1)ops.style.gridTemplateColumns='1fr';
+  }
 };
+function renderChatApprovals(){
+  hireInbox.replaceChildren(...teamData.pending.filter(item=>chatApprovals.has(item.id)).map(hireCard));
+}
 async function syncTeam(){
   const request=++teamRequest;
   const data=await api('agents');
   if(request!==teamRequest||JSON.stringify(data)===JSON.stringify(teamData))return;
   teamData=data;
-  hireInbox.replaceChildren(...data.pending.map(hireCard));
+  renderChatApprovals();
   if(!selected||selected===teamSelection)render();
 }
 el('teamTab').onclick=()=>{
@@ -861,8 +921,8 @@ async function refreshBrief(){
     const key=JSON.stringify(brief);
     if(panel.dataset.state===key)return;
     panel.dataset.state=key;
-    panel.innerHTML='<div class="row"><h2>Daily Brief</h2><small></small></div><ol></ol><div class="promptChips" aria-label="Ask Jerry"></div>';
-    panel.querySelector('small').textContent=brief.greeting;
+    panel.innerHTML='<h1></h1><h2>Daily Brief</h2><ol></ol><div class="promptChips" aria-label="Ask Jerry"></div>';
+    panel.querySelector('h1').textContent=brief.greeting;
     const list=panel.querySelector('ol');
     for(const text of brief.topPriorities){
       const item=document.createElement('li');
