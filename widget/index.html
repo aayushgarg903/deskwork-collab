@@ -7,45 +7,58 @@
 <title>Deskwork Widget</title><link rel="icon" href="/widget/icon.png">
 <style>
 *{box-sizing:border-box}
-body{margin:0;color:#f3ebe3;font:14px/1.45 system-ui,sans-serif}
-main{height:100vh;display:flex;flex-direction:column;border:1px solid #655247;border-radius:17px;background:#282321;overflow:hidden}
-header{display:flex;align-items:center;gap:6px;padding:11px;background:#3a2e29;-webkit-app-region:drag}
-strong{white-space:nowrap;margin-right:auto}
-#dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ce826f;margin-left:4px}
-#dot.online{background:#9dc9a3}
-button,input{font:inherit;color:inherit}
-button{cursor:pointer;border:1px solid #655247;border-radius:7px;background:#463830;padding:5px 9px;-webkit-app-region:no-drag}
-button:disabled{opacity:.55;cursor:default}
-button[aria-pressed=true],button.primary{background:#e9c498;color:#302319}
-section{padding:11px 13px;border-bottom:1px solid #59473e}
-h2{font-size:13px;color:#e9c498;margin:0 0 5px}
+body{margin:0;color:#fff;font:14px/1.45 "Segoe UI",system-ui,sans-serif;--edge:#ffffff40}
+main{height:100vh;display:flex;flex-direction:column;border:1px solid var(--edge);border-radius:18px;overflow:hidden;isolation:isolate;position:relative;
+  background:radial-gradient(ellipse at top right,#ac8197,transparent 55%),
+    radial-gradient(ellipse at bottom left,#a6798d,transparent 53%),linear-gradient(130deg,#646997,#45476e)}
+main::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:url('/wreath.png') right -18vw bottom -19vw/74vw auto no-repeat;opacity:.57}
+header,footer{background:#38355642;padding:12px;border-color:var(--edge);backdrop-filter:blur(15px)}
+header{display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--edge);-webkit-app-region:drag}
+strong{display:flex;align-items:center;gap:6px;margin-right:auto;font-size:16px;letter-spacing:-.4px}
+strong::before{content:"";width:34px;height:34px;background:url('/wreath.png') center/contain no-repeat}
+#dot{width:8px;height:8px;border-radius:50%;background:#ffbcb4}
+#dot.online{background:#bcffd4;box-shadow:0 0 8px #bcffd488}
+button,input{font:inherit;color:inherit;border:1px solid var(--edge);border-radius:14px}
+button{cursor:pointer;background:#39375a66;padding:6px 11px;-webkit-app-region:no-drag}
+button:disabled{opacity:.65;cursor:default}
+button:enabled:hover{border-color:#ffe2d3;box-shadow:0 0 12px #ffe2d33b}
+button[aria-pressed=true],button.primary{background:linear-gradient(115deg,#edd1e2,#ffe2d3);color:#39364e;font-weight:600}
+:focus-visible{outline:2px solid #fff0ea;outline-offset:1px}
+#body{flex:1;overflow:auto;min-height:0;padding:12px;scrollbar-width:thin}
+section,article{background:linear-gradient(125deg,#ffffff21,#ffffff0a),#302e502e;border:1px solid var(--edge);
+  border-radius:17px;padding:13px 15px;box-shadow:inset 0 1px #ffffff15,0 8px 22px #27234417;backdrop-filter:blur(15px)}
+section+section{margin-top:10px}
+h2{font-size:14px;color:#fff0ea;margin:0 0 5px}
 p,ul{margin:5px 0}
 ul{padding-left:18px}
-#body{flex:1;overflow:auto;min-height:0}
-article{border:1px solid #655247;border-radius:9px;padding:9px;margin:7px 0;overflow-wrap:anywhere}
+li::marker{color:#ffe2d3}
+article{margin:7px 0;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto}
-#stats{display:grid;grid-template-columns:1fr 1fr;gap:7px}
-#next{grid-column:span 2}
-footer{margin-top:auto;padding:9px 13px;background:#322924}
-form{display:flex;gap:6px}
-input{min-width:0;flex:1;padding:7px;background:#211d1b;border:1px solid #655247;border-radius:7px}
+#stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#stats b{font-size:24px;font-weight:500;font-variant-numeric:tabular-nums}
+#next{grid-column:span 2;border-top:1px solid var(--edge);padding-top:9px;overflow-wrap:anywhere}
+footer{margin-top:auto;border-top:1px solid var(--edge)}
+form{display:flex;gap:8px}
+input{min-width:0;flex:1;padding:8px 12px;background:#302e5099}
+input::placeholder{color:#e1def0}
 #reply{max-height:110px;overflow:auto;white-space:pre-wrap}
-#status{font-size:12px;color:#d8b69c;overflow-wrap:anywhere}
-
-main{background:radial-gradient(at top right,#936e88,transparent 65%),linear-gradient(150deg,#595d87,#393b61);border-color:#ffffff45}
-header,footer,article{background:#ffffff12;border-color:#ffffff36}
-header{background:linear-gradient(90deg,#48496b 50%,transparent),url('/wreath.png') right center/110px auto no-repeat}
-section,button,input{border-color:#ffffff38}
-button{background:#454568;border-radius:14px}
-button[aria-pressed=true],button.primary{background:#ffded9;color:#37324e}
-input{background:#282944aa}
-h2,#status{color:#ffe3df}
+#reply:empty{display:none}
+#status{font-size:12px;color:#fff0ea;overflow-wrap:anywhere}
+@media(max-width:440px){
+  header{padding:8px;gap:4px}
+  header button{padding:6px;font-size:12px}
+  strong{font-size:14px;gap:4px}
+  strong::before{width:26px;height:26px}
+  #body{padding:8px}
+  section{padding:10px 12px}
+}
 </style>
 <script src="/widget/renderer.js" defer></script>
 </head>
 <body>
 <main>
-<header><strong>◈ Deskwork <span id="dot" aria-label="Offline"></span></strong>
+<header><strong>Deskwork <span id="dot" aria-label="Offline"></span></strong>
 <button id="pin" aria-pressed="false">Pin</button><button id="refresh">Refresh</button>
 <button id="open" title="Open Full Dashboard">Dashboard ↗</button></header>
 <div id="body">
