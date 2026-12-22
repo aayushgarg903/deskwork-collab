@@ -393,13 +393,22 @@ http.createServer(async(req,res)=>{try{
    }
  }
  if(req.method==='GET'&&req.url==='/'){let html=fs.readFileSync(path.join(here,'dashboard.html'),'utf8');return send('text/html; charset=utf-8',html.replace(/setInterval\(\(\)=>\{let n=new Date\(\)[\s\S]*?<\/script>/,'</script><script src="/live.js"></script>'))}
- if(req.method==='GET' && ['/look-theme.css','/look-theme.js'].includes(req.url))
-   return send(req.url.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8',fs.readFileSync(path.join(here,req.url.slice(1))));
  if(req.method==='GET'&&req.url==='/api/sprints/presets')return send('application/json',JSON.stringify(SPRINT_PRESETS));
  if(req.method==='GET'&&req.url==='/api/daily-brief')return send('application/json',JSON.stringify(dailyBrief()));
  if(req.method==='GET'&&req.url==='/api/sprints'){
    sprintDay();
    return send('application/json',JSON.stringify(listSprints(db)));
+ }
+ if(req.method==='GET'&&req.url==='/api/backup-status'){
+   const file=path.join(here,'data','backup-private','status.json');
+   try{
+     const {ok,lastSuccess,retained}=JSON.parse(fs.readFileSync(file,'utf8'));
+     return send('application/json',JSON.stringify({ok,lastSuccess,retained}));
+   }catch(error){return send('application/json',error.code==='ENOENT'?'{}':'{"ok":false}')}
+ }
+ if(req.method==='GET'&&['/bloom.css','/bloom.js','/wreath.png'].includes(req.url)){
+   const type=req.url.endsWith('.png')?'image/png':req.url.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8';
+   return send(type,fs.readFileSync(path.join(here,req.url.slice(1))));
  }
  if(req.method==='GET'&&req.url==='/live.js')return send('application/javascript',fs.readFileSync(path.join(here,'live.js')));
  if(req.method==='GET'&&req.url==='/api/digest/latest')return send('application/json',JSON.stringify(night.latest()));

@@ -27,7 +27,6 @@ h1{font-size:30px;letter-spacing:-1.2px;margin:3px 0 0}
 .searchbox{position:relative}.tools input{width:clamp(120px,16vw,230px);margin:0;padding:5px 10px;border-radius:8px;font-size:12px;background:#302e31}
 #matches{position:absolute;top:100%;right:0;width:240px;z-index:3;background:#302e32;border:1px solid #555057;border-radius:8px;padding:8px}#matches button{display:block;width:100%;text-align:left}
 @media(max-width:700px){.briefline{display:none}.overviewlead{margin-bottom:15px}.tools input{width:110px}.navsection{display:none}}
-#teamTab[aria-current="page"],.teamGrid button[aria-checked="true"]{color:var(--amber);background:#483b31}
 .teamGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:14px}
 .teamGrid article,.hireCard{overflow-wrap:anywhere;min-width:0;margin:0;padding:18px}
 .teamGrid h3,.hireCard h3{margin:0}.teamGrid small,.hireCard small{color:var(--amber)}
@@ -35,8 +34,8 @@ h1{font-size:30px;letter-spacing:-1.2px;margin:3px 0 0}
 .hireCard pre{white-space:pre-wrap;max-height:280px;overflow:auto}.hireCard summary{cursor:pointer;color:var(--amber)}
 #teamTab{display:block;text-align:left;width:100%;margin:4px 0}
 </style>
-<link rel="stylesheet" href="/look-theme.css">
-<script src="/look-theme.js"></script>
+<link rel="stylesheet" href="/bloom.css">
+<script src="/bloom.js" defer></script>
 <dialog id="sprintDialog">
  <form id="sprintForm">
   <div class="row"><h2>New sprint</h2><button type="button" onclick="this.closest('dialog').close()" aria-label="Close">×</button></div>
@@ -61,7 +60,7 @@ let flows=JSON.parse(localStorage.getItem(key)||'[]'), selected=null,editing=nul
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function persist(){localStorage.setItem(key,JSON.stringify(flows))}
 function go(id){selected=id;render()}
-function render(){let w=flows.find(x=>x.id===selected);el('crumb').textContent=w?w.name:'Home';el('nav').replaceChildren();for(const [id,label] of [[null,'⌂　Home'],...flows.map(x=>[x.id,x.name])]){let b=document.createElement('button');b.textContent=label;b.className=id===selected?'active':'';b.onclick=()=>go(id);el('nav').append(b)}
+function render(){let w=flows.find(x=>x.id===selected);el('crumb').textContent=w?w.name:'Workflows';el('nav').replaceChildren();for(const [id,label] of [[null,'⌂　Workflows'],...flows.map(x=>[x.id,x.name])]){let b=document.createElement('button');b.textContent=label;b.className=id===selected?'active':'';b.onclick=()=>go(id);el('nav').append(b)}
 let stats=w?[['Allowed files',w.sources.length],['Schedule',w.freq==='daily'?w.at:'On demand'],['Runs',w.runs]]:[['Workflows',flows.length],['Scheduled',flows.filter(x=>x.freq==='daily').length],['Completed runs',flows.reduce((t,x)=>t+x.runs,0)]];
 if(!w){let next=flows.filter(f=>f.freq==="daily").map(f=>f.at).sort();let clock=new Date().toTimeString().slice(0,5);stats.push(["Next run",next.find(t=>t>=clock)||next[0]||"—"])}const root=el('view'),now=new Date();
 root.innerHTML='<div class="overviewlead"><div><p class="date">'+now.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'})+'</p><h1>'+esc(w?w.name:'Good '+(now.getHours()<12?'morning':now.getHours()<18?'afternoon':'evening'))+'</h1></div><div class="briefline"><small>'+ (w?'Workflow settings':'Workspace summary')+'</small>'+esc(w?(w.freq==='daily'?'Runs daily at '+w.at:'Available to run on demand'):(flows.length?flows.length+' saved · '+flows.filter(f=>f.freq==='daily').length+' scheduled':'Your workspace has no saved workflows yet.'))+'</div></div><div class="stats">'+stats.map(([k,v],i)=>'<div class="box"><span class="statmark">'+['◈','◷','↗','◴'][i]+'</span><small>'+k+'</small><b>'+esc(v)+'</b></div>').join('')+'</div>';

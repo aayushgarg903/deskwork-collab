@@ -193,19 +193,19 @@ aiPanel.innerHTML='<div class="row"><h2>Ask Jerry</h2><button id="closeAi" aria-
   '<button class="accent" id="sendQuestion">Send</button></form>';
 document.body.append(aiPanel);
 
-// Keep settings mounted so state refreshes cannot discard edits or duplicate Look listeners.
+// Keep settings mounted so state refreshes cannot discard edits.
 const settingsSelection=Symbol('settings');
 const settingsView=document.createElement('section');
 settingsView.id='settingsView';
 settingsView.hidden=true;
-settingsView.innerHTML='<h1>Settings &amp; Look</h1><article><h2>Local AI</h2>'+
+settingsView.innerHTML='<h1>Settings</h1><article><h2>Local AI</h2>'+
   '<div class="row"><b>Qwen3-VL · 2B</b><span id="modelState">Checking…</span></div>'+
   '<small id="load"></small><p>Runs on this laptop. No paid AI fallback.</p>'+
   '<small>Whisper transcribes speech locally. Enable public source lookups separately in each reel workflow.</small>'+
   '<div id="pendingAI"></div></article>';
 el('view').after(settingsView);
-const boostCard=document.createElement('article');
-boostCard.innerHTML='<h3>Optional Free Cloud Boost (Heavy Planning &amp; Code)</h3>'+
+const boostCard=document.createElement('details');
+boostCard.innerHTML='<summary>Cloud boost <small id="boostSummary">Optional · planning and code</small></summary>'+
   '<p>Off by default. If enabled, complex planning prompts and selected resource labels may be sent to the chosen provider. Keep confidential data out of cloud requests. No tools or scripts execute.</p>'+
   '<form id="boostForm"><label>Provider<select id="boostProvider"></select></label>'+
   '<label>Free model<input id="boostModel" maxlength="160" autocomplete="off"></label>'+
@@ -222,6 +222,7 @@ settingsView.append(boostCard);
 let boostState=null,boostLoading=0;
 function showBoostState(state){
   boostState=state;
+  el('boostSummary').textContent=state.enabled?'Enabled · '+state.model:'Off · local AI only';
   const selector=el('boostProvider');
   selector.replaceChildren(...state.providers.map(item=>{
     const option=document.createElement('option');option.value=item.id;option.textContent=item.label;return option;
@@ -303,10 +304,7 @@ ask=function(){
   updateAI();
   el('question').focus();
 };
-const lookHost=document.createElement('div');
-boostCard.after(lookHost);
-window.DeskworkLook.mountPanel(lookHost);
-aiButton.textContent='◈　Settings & Look';
+aiButton.textContent='◈　Settings';
 aiButton.onclick=()=>go(settingsSelection);
 const chips=document.createElement('div');
 chips.className='promptChips';
@@ -754,7 +752,7 @@ workspaceStyle.textContent=`
   #workspaceTools summary{cursor:pointer;list-style:none;font-size:13px;padding:10px 5px}
   #workspaceTools summary::after{content:' ▾'}
   #workspaceTools[open] summary::after{content:' ▴'}
-  #workspaceTools nav,.sidebtn[aria-current=page]{background:#ffffff08;border-radius:8px}
+  #workspaceTools nav{background:#ffffff08;border-radius:8px}
   aside .sidebtn{display:block}
   #workspaceTools nav{display:block;max-height:32vh;overflow:auto}
   #workspaceTools nav button{width:100%;white-space:normal}
@@ -780,7 +778,7 @@ render=function(){
   renderWorkspace();
   workspaceNav.replaceChildren(...Array.from(el('nav').children).slice(1));
   if(settings){
-    el('crumb').textContent='Settings & Look';
+    el('crumb').textContent='Settings';
     if(entering){loadBoost();updateAI()}
   }
   el('teamTab').setAttribute('aria-current',selected===teamSelection?'page':'false');

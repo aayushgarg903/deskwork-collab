@@ -32,3 +32,6 @@ Thumbs.db
 /workers/custom/*.py
 /workers/custom/*.js
 !/workers/custom/gmaps_scraper.py
+
+# Private Deskwork database, models and widget profile
+/data/

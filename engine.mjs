@@ -44,7 +44,7 @@ export async function localStatus() {
       service = spawn(binary, ['serve'], {
         windowsHide:true, stdio:'ignore',
         env:{...process.env, OLLAMA_HOST:address, OLLAMA_NO_CLOUD:'1',
-             OLLAMA_MODELS:path.join(runtime,'runtime','models'), OLLAMA_NUM_PARALLEL:'1',
+             OLLAMA_MODELS:path.join(fs.realpathSync.native(runtime),'runtime','models'), OLLAMA_NUM_PARALLEL:'1',
              OLLAMA_CONTEXT_LENGTH:'4096'}
       });
       const clear = () => {service = undefined};
