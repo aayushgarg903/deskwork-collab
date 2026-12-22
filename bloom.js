@@ -756,7 +756,8 @@
       B('Sort it', 'sort', '', 'primary'),
     ) +
     '<div id="preview"></div>';
-  const task = (x) =>
+  const task = (x) => taskRow(x);
+  const taskRow = (x, extra = '') =>
     group(
       check(
         (x.start_time || x.date_key) + ' · ' + x.title,
@@ -765,6 +766,7 @@
         x.id + ':' + x.date_key,
       ),
       B('Edit', 'edit', 'calendar:' + x.id),
+      extra,
     );
   const top = () =>
     ['The one thing', 'Then this', 'And this']
@@ -944,6 +946,15 @@
         ),
       )
       .join('');
+  function weekBlock(x) {
+    if (x.item_type !== 'workout') return task(x);
+    const action = x.session_id
+      ? B('Edit session', 'edit', 'workouts:' + x.session_id)
+      : x.date_key <= local()
+        ? B('Log session', 'logSession', x.id + ':' + x.date_key)
+        : '';
+    return taskRow({ ...x, title: 'Workout · ' + x.title }, action);
+  }
   function weekPlan() {
     const logged = sum(s.weekPlan, 'sessions');
     const planned = sum(s.weekPlan, 'planned');
@@ -982,7 +993,7 @@
           ) +
           s.calendar
             .filter((x) => x.date_key === day && ['task', 'workout'].includes(x.item_type))
-            .map((x) => task({ ...x, title: (x.item_type === 'workout' ? 'Workout · ' : '') + x.title }))
+            .map(weekBlock)
             .join('') +
           '</section>'
         );
@@ -1205,7 +1216,10 @@
           .join('') +
         '</div>' +
         B('+ Exercise', 'exercise') +
-        (x.id
+        (x.plan_id
+          ? input('plan_id', x.plan_id, 'hidden') +
+            '<small>Saving completes this calendar occurrence only. Deleting the log later keeps the calendar checkmark.</small>'
+          : x.id
           ? ''
           : field('schedule', '', 'time') +
             '<small>Optional · add a calendar block</small>'),
@@ -1239,7 +1253,8 @@
         ]) +
         (x.parent_id && !x.id ? input('parent_id', x.parent_id, 'hidden') : ''),
     };
-    const tabs = !x.id
+    const planned = k === 'workouts' && (x.plan_id || x.id?.startsWith('plan-'));
+    const tabs = !x.id && !planned
       ? group(
           ...Object.keys(types)
             .slice(0, 9)
@@ -1257,7 +1272,7 @@
           )
         : '';
     drawer(
-      x.id ? 'Edit ' + types[k] : 'Quick Add · ' + types[k],
+      x.id ? 'Edit ' + types[k] : planned ? 'Log planned workout' : 'Quick Add · ' + types[k],
       tabs +
         form(
           k,
@@ -1270,7 +1285,7 @@
             'recovery',
             'custom',
           ].includes(k)
-            ? field('date_key', x.origin || x.date_key || d, 'date', 'required')
+            ? field('date_key', x.origin || x.date_key || d, 'date', planned ? 'readonly' : 'required')
             : '') + all[k](),
           x.id,
         ) +
@@ -1686,6 +1701,11 @@
             group(link('Life'), link('Settings')),
         );
         break;
+      case 'logSession': {
+        const block = s.calendar.find((x) => x.id === k && x.date_key === id);
+        if (!block) return toast('Refresh the weekly plan');
+        return quick('workouts', { title: block.title, date_key: block.date_key, plan_id: block.id });
+      }
       case 'planTask':
         return quick('task', { date_key: arg });
       case 'planWorkout':

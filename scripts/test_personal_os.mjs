@@ -253,3 +253,55 @@ test('Week distinguishes absent logs from recorded sleep, rest and habit check-i
   await toggle();
   assert.equal(day().habitsDone, null);
 });
+test('Logging a recurring plan completes only that date and prevents duplicate sessions', async (t) => {
+  const { call, app } = fixture(t);
+  const day = plus(d, -1);
+  const plan = await call('calendar', {
+    title: 'Arms', date_key: day, item_type: 'workout', recurrence: 'daily',
+  });
+  const draft = { title: 'Arms', date_key: day, plan_id: plan.id, duration_min: 30 };
+  const block = (date) => app.calendar(date).find((x) => x.id === plan.id);
+  const session = await call('workouts', draft);
+  assert.equal(block(day).is_completed, 1);
+  assert.equal(block(d).is_completed, 0);
+  assert.equal(app.summary(day).calendar.find((x) =>
+    x.id === plan.id && x.date_key === day).session_id, session.id);
+  await assert.rejects(call('workouts', draft), /already logged/);
+  await call('calendar/' + plan.id + '/toggle', { date_key: day });
+  await assert.rejects(call('workouts', draft), /already logged/);
+  assert.equal(block(day).is_completed, 0);
+  await call('workouts', { id: session.id, date_key: day, duration_min: 42 }, 'PUT');
+  await assert.rejects(call('workouts', { id: session.id, date_key: d }, 'PUT'));
+  await call('workouts', { ...draft, date_key: d });
+  assert.equal(app.summary().workouts.length, 2);
+  assert.equal(block(d).is_completed, 1);
+});
+test('An invalid session rolls back calendar completion and rejects stale or unrelated plans', async (t) => {
+  const { call, summary } = fixture(t);
+  const plan = await call('calendar', { title: 'Run', item_type: 'workout' });
+  const draft = { title: 'Run', plan_id: plan.id };
+  const task = await call('calendar', { title: 'Read', item_type: 'task' });
+  for (const change of [
+    { intensity_rpe: 12 }, { exercises_json: [{}] }, { schedule: '08:00' },
+    { plan_id: task.id }, { date_key: plus(d, -1) },
+  ]) await assert.rejects(call('workouts', { ...draft, ...change }));
+  assert.equal(summary().workouts.length, 0);
+  assert.equal(summary().calendar.find((x) => x.id === plan.id).is_completed, 0);
+  await call('calendar/' + plan.id + '/toggle', {});
+  const session = await call('workouts', draft);
+  await call('workouts', { id: session.id }, 'DELETE');
+  assert.equal(summary().calendar.find((x) => x.id === plan.id).is_completed, 1);
+  await call('calendar', { id: plan.id }, 'DELETE');
+  await assert.rejects(call('workouts', draft), /no longer scheduled/);
+});
+test('Future and previously linked calendar blocks cannot generate extra logs', async (t) => {
+  const { call, summary } = fixture(t);
+  const date_key = plus(d, 1);
+  const future = await call('calendar', { title: 'Bike', item_type: 'workout', date_key });
+  await assert.rejects(call('workouts', { title: 'Bike', date_key, plan_id: future.id }));
+  const logged = await call('workouts', { title: 'Bike', schedule: '08:00' });
+  const block = summary().calendar.find((x) => x.linked_ref === logged.id);
+  assert.equal(block.session_id, logged.id);
+  await assert.rejects(call('workouts', { title: 'Bike', plan_id: block.id }));
+  assert.equal(summary().workouts.length, 1);
+});

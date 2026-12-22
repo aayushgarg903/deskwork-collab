@@ -374,6 +374,8 @@ export function personalOs(db, dir, work = () => ({})) {
         ),
       );
   }
+  // Stable per occurrence, including when the user reopens a calendar checkbox.
+  const sessionKey = (block) => 'plan-' + block.id + '-' + block.date_key;
   function summary(d = today()) {
     const s = {
       date: d,
@@ -396,6 +398,13 @@ export function personalOs(db, dir, work = () => ({})) {
     s.nights = days(plus(d, -6), 7);
     s.calendar = calendar(d, 'week');
     s.month = calendar(d, 'month');
+    const logged = new Set(s.workouts.map((w) => w.id));
+    for (const block of s.calendar) {
+      if (block.item_type !== 'workout') continue;
+      const key = sessionKey(block);
+      if (logged.has(key)) block.session_id = key;
+      else if (logged.has(block.linked_ref)) block.session_id = block.linked_ref;
+    }
     // Use expanded occurrences so a moved or completed series affects only its day.
     s.weekPlan = s.week.map((day) => {
       const forDay = (x) => x.date_key === day;
@@ -708,6 +717,20 @@ export function personalOs(db, dir, work = () => ({})) {
       if (b.parent_id) check(!old && get(k, b.parent_id));
     }
     if (k === 'workouts') {
+      if (old?.id.startsWith('plan-'))
+        check(old.date_key === d, 'A planned session stays on its original day');
+      if (Object.hasOwn(b, 'plan_id')) {
+        check(method === 'POST' && !id && !b.schedule && b.date_key <= today(),
+          'Select a past or current workout without a second schedule');
+        const block = calendar(d).find((x) => x.id === b.plan_id);
+        check(block?.item_type === 'workout', 'Workout no longer scheduled on this day');
+        id = sessionKey(block);
+        check(!get('workouts', id) && !(block.linked_ref && get('workouts', block.linked_ref)),
+          'Session already logged. Refresh to edit it.');
+        // The enclosing transaction also rolls back this mark if the log fails validation.
+        if (!block.is_completed)
+          mutate('calendar', {}, d, 'POST', block.id, 'toggle');
+      }
       const ex = b.exercises_json ?? old?.exercises_json ?? [];
       b.exercises_json = typeof ex === 'string' ? JSON.parse(ex) : ex;
       check(
