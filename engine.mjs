@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {spawn} from 'node:child_process';
 
-const runtime = path.join(process.env.LOCALAPPDATA, 'Deskwork');
+const base = process.env.LOCALAPPDATA || process.env.XDG_DATA_HOME ||
+  path.join(os.homedir(), '.local', 'share');
+export const defaultDataDir = path.join(base, 'Deskwork');
+const runtime = defaultDataDir;
 const port = process.env.DESKWORK_OLLAMA_PORT === '11434' ? 11434 : 11439;
 const address = '127.0.0.1:' + port;
 const model = 'qwen3-vl:2b';

@@ -102,3 +102,16 @@ test('POST and PUT reject non-object JSON before dispatch', async t => {
     }
   });
 });
+
+test('Server and engine start without LOCALAPPDATA and respect data overrides', async t => {
+  const root = workspace(t);
+  const env = { LOCALAPPDATA: undefined, HOME: root, USERPROFILE: root, XDG_DATA_HOME: root };
+  const check = async ({ api }) => assert.deepEqual(await api('/api/state'), []);
+  await serve(root, 10, check, env);
+  assert.ok(fs.existsSync(path.join(root, 'data', 'workspace.sqlite')));
+  await serve(root, 10, check, { ...env, DESKWORK_DATA: undefined });
+  assert.ok(fs.existsSync(path.join(root, 'Deskwork', 'workspace.sqlite')));
+  const local = path.join(root, 'local');
+  await serve(root, 10, check, { ...env, DESKWORK_DATA: undefined, LOCALAPPDATA: local });
+  assert.ok(fs.existsSync(path.join(local, 'Deskwork', 'workspace.sqlite')));
+});
