@@ -87,3 +87,18 @@ test('Daily catch-up survives restart and wake, excludes late changes and keeps 
     assert.deepEqual(fs.readdirSync(folder), []);
   });
 });
+
+test('POST and PUT reject non-object JSON before dispatch', async t => {
+  await serve(workspace(t), 10, async ({ request }) => {
+    for (const [method, url] of [
+      ['POST', '/api/save'], ['POST', '/api/workers/create'], ['POST', '/api/backup'],
+      ['POST', '/api/advisor/review'], ['PUT', '/api/personal/profile'], ['PUT', '/api/calendar'],
+    ]) {
+      for (const body of [null, [], 'text', false, 42]) {
+        const response = await request(url, body, method);
+        assert.equal(response.status, 400);
+        assert.deepEqual(await response.json(), { error: 'Request body must be a JSON object.' });
+      }
+    }
+  });
+});

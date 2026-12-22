@@ -398,6 +398,13 @@ async function decide(id,approve){
  runTrace(id);
 }
 for(const run of db.prepare('SELECT id FROM runs').all())if(!readTrace(run.id))runTrace(run.id);
+function parseRequestObject(raw){
+ let value;
+ try{value=JSON.parse(raw)}catch{throw Error('Invalid JSON request')}
+ if(value===null || typeof value!=='object' || Array.isArray(value))
+   throw Error('Request body must be a JSON object.');
+ return value;
+}
 http.createServer(async(req,res)=>{try{
  if(req.headers.host!==host)throw Error('Invalid host');const send=(type,body)=>{res.setHeader('Content-Type',type);res.setHeader('Cache-Control','no-store');res.end(body)};
  if(req.method==='GET'&&req.url.startsWith('/preview/')){
@@ -424,7 +431,7 @@ http.createServer(async(req,res)=>{try{
      if(req.headers.origin!=='http://'+host||req.headers['content-type']?.split(';')[0]!=='application/json')throw Error('Invalid request')
      let raw='';req.setEncoding('utf8')
      for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('Request too large')}
-     body=JSON.parse(raw||'{}')
+     body=parseRequestObject(raw)
    }
    if(req.url.startsWith('/api/advisor/'))
      return send('application/json',JSON.stringify(await advisor.request(req.url,req.method,body)))
@@ -494,7 +501,7 @@ http.createServer(async(req,res)=>{try{
  const workerType=({'/api/workers/create':'create_worker','/api/workers/run':'run_worker'})[req.url];
  req.setEncoding('utf8');
  let raw='';for await(const part of req){raw+=part;if(raw.length>(workerType==='create_worker'?140000:16384))throw Error('Request too large')}
- let b;try{b=JSON.parse(raw)}catch{throw Error('Invalid JSON request');}
+ const b=parseRequestObject(raw);
  if(req.url==='/api/sprints'){
    if(typeof b?.title!=='string'||b.title.length>120)throw Error('Enter a title up to 120 characters.');
    return send('application/json',JSON.stringify(createSprint(db,{agent_id:'personal',...b})));
