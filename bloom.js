@@ -184,6 +184,7 @@
     }
     route = name;
     sub = tab || 'profile';
+    if (route === 'life' && tab === 'week') life = 'Week';
     if (route === 'life' && tab === 'workouts') life = 'Workouts';
     if (route === 'life' && tab === 'recovery') life = 'Recovery';
     if (route === 'life' && tab === 'water') life = 'Water';
@@ -904,6 +905,7 @@
     );
   }
   const lifeTabs = [
+    'Week',
     'Water',
     'Meals',
     'Workouts',
@@ -942,6 +944,59 @@
         ),
       )
       .join('');
+  function weekPlan() {
+    const logged = sum(s.weekPlan, 'sessions');
+    const planned = sum(s.weekPlan, 'planned');
+    return (
+      group(
+        B('Previous week', 'date', shift(d, -7)),
+        B('Today', 'date', local()),
+        B('Next week', 'date', shift(d, 7)),
+      ) +
+      '<h3>' + fmt(s.week[0]) + ' – ' + fmt(s.week[6]) + '</h3>' +
+      meter('Workouts logged', logged || null, p.workouts_per_week) +
+      group(
+        '<b>Weekly goal · ' + p.workouts_per_week + '</b>',
+        planned + ' open workout blocks',
+        sum(s.weekPlan, 'openTasks') + ' open tasks',
+      ) +
+      s.weekPlan.map((row) => {
+        const day = row.day;
+        const facts = [
+          row.openTasks + ' open tasks',
+          row.sessions ? row.sessions + ' logged workouts' : '',
+          row.restDay ? 'Rest day' : '',
+          row.restDay && row.planned ? 'Workout planned on rest day' : '',
+        ].filter(Boolean);
+        return (
+          '<section class="week-day">' +
+          group(
+            B(fmt(day), 'date', day, day === d ? 'current' : ''),
+            B('+ Task', 'planTask', day),
+            B('+ Plan workout', 'planWorkout', day),
+          ) +
+          '<b>' + facts.join(' · ') + '</b>' +
+          group(
+            'Sleep · ' + (row.sleep == null ? missing : row.sleep + ' h'),
+            s.habits.length ? 'Habits done · ' + (row.habitsDone ?? missing) : '',
+          ) +
+          s.calendar
+            .filter((x) => x.date_key === day && ['task', 'workout'].includes(x.item_type))
+            .map((x) => task({ ...x, title: (x.item_type === 'workout' ? 'Workout · ' : '') + x.title }))
+            .join('') +
+          '</section>'
+        );
+      }).join('')
+    );
+  }
+  function repeatWorkout() {
+    const last = s.workouts
+      .filter((x) => x.date_key <= d && JSON.parse(x.exercises_json).length)
+      .sort((a, b) => (b.date_key + b.created_at).localeCompare(a.date_key + a.created_at))[0];
+    return last
+      ? group(B('Repeat exercises', 'repeatWorkout', last.id), h(last.title), fmt(last.date_key))
+      : '';
+  }
   function lifePage() {
     const k = life.toLowerCase(),
       volume = {};
@@ -950,6 +1005,7 @@
         volume[e.muscle_group] =
           (volume[e.muscle_group] || 0) + e.sets * e.reps * e.weight_kg;
     const pages = {
+      Week: weekPlan,
       Water: () =>
         food() +
         weekly(s.water, 'amount_ml', p.water_ml) +
@@ -980,6 +1036,7 @@
         records(k),
       Workouts: () =>
         move() +
+        repeatWorkout() +
         '<h3>7-day training volume · kg × reps</h3>' +
         [...new Set(['forearms', 'biceps', 'triceps', ...Object.keys(volume)])]
           .map((x) => group(h(x), volume[x] ?? missing))
@@ -1014,7 +1071,7 @@
       group(
         ...lifeTabs.map((x) => B(x, 'life', x, x === life ? 'current' : '')),
       ) +
-      strip() +
+      (life === 'Week' ? '' : strip()) +
       note +
       card(life, pages[life](), 'narrow')
     );
@@ -1629,6 +1686,14 @@
             group(link('Life'), link('Settings')),
         );
         break;
+      case 'planTask':
+        return quick('task', { date_key: arg });
+      case 'planWorkout':
+        return quick('calendar', { item_type: 'workout', date_key: arg });
+      case 'repeatWorkout': {
+        const { title, split_type, exercises_json } = find('workouts', arg);
+        return quick('workouts', { title, split_type, exercises_json });
+      }
       case 'quick':
         return quick(arg || 'task');
       case 'close':
