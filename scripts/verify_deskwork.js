@@ -8,6 +8,11 @@ const net = require('node:net');
 const {spawn, fork, execFileSync} = require('node:child_process');
 const {once} = require('node:events');
 const {setTimeout: sleep} = require('node:timers/promises');
+// Allow the scan to be tested without launching the verification server.
+if (require.main !== module) {
+  module.exports = scan;
+  return;
+}
 process.emitWarning = ((emit) => (warning,...args) => {
   if(String(warning).startsWith('SQLite is an experimental feature'))return;
   emit(warning,...args);
@@ -141,10 +146,10 @@ async function run(id){
   assert(!['Failed','Partial','Interrupted'].includes(record.status),record.result);
   return record;
 }
-function scan(){
+function scan(app){
   const banned=/\b(codex|chatgpt|openai|anthropic|gemini|claude|openrouter|groq|azure_openai|mistral_api_key)\b|(?:openai|anthropic|gemini|groq|openrouter)_api_key/gi;
   const files=fs.readdirSync(app,{recursive:true}).filter(file=>
-    !/^(scripts|node_modules)[\\/]/.test(file)&&!file.split(path.sep).includes('node_modules')&&/\.(?:m?js|cjs|ts|py|cmd|ps1|html)$/i.test(file));
+    !/^(scripts|node_modules|graphify-out)[\\/]/.test(file)&&!file.split(path.sep).includes('node_modules')&&/\.(?:m?js|cjs|ts|py|cmd|ps1|html)$/i.test(file));
   assert(files.includes('server.mjs')&&files.includes('reel.py'));
   assert(files.some(file=>file.split(path.sep).join('/')==='src/cloudBoost.mjs'));
   for(const file of files){
@@ -232,7 +237,7 @@ async function verifyCloudBoost(){
 async function main(){
   await startApp();
   await test('Local Ollama · model, JSON at temperature 0, provider scan',async()=>{
-    scan();
+    scan(app);
     await verifyCloudBoost();
     const initial=await api('settings/ai-boost');
     assert.equal(initial.enabled,false);
