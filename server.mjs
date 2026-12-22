@@ -1,3 +1,4 @@
+import {createAdvisor,declaredGoals,strategyIntent} from './src/advisorEngine.mjs';
 import {personalOs,personalAnswer} from './src/personalOs.mjs'
 import {listClientWorkspaces,readClientPitch} from './src/clientWorkspace.mjs'
 import {SPRINT_PRESETS} from './src/sprintPresets.mjs';
@@ -113,6 +114,7 @@ const personal=personalOs(db,data,()=>({
  approvals:db.prepare("SELECT count(*) n FROM pending_approval WHERE status='pending'").get().n+team.pending().length+workers.pending().length,
  failures:db.prepare("SELECT count(*) n FROM runs WHERE status='Failed' AND time>=?").get(Date.now()-7*86400000).n
 }))
+const advisor=createAdvisor(db,{dir:data,root:here,clientsRoot,personal,rank:boost.rankAdvisor});
 function teamState(){
  const state=team.state();
  state.pending.push(...workers.pending());
@@ -151,6 +153,16 @@ async function command(message,manual=null){
    permission_check:'auto_approved',result:{}};
  const finish=(status,summary)=>{trace.result={status,summary:summarize(summary),duration_ms:Date.now()-trace.trigger.timestamp};storeTrace(trace)};
  try{
+   if(!manual){
+     const drafts=declaredGoals(message);
+     if(drafts.length || strategyIntent(message)){
+       const plan=drafts.length?null:await advisor.ask({prompt:message});
+       trace.boss_decision={intent:'answer_question',reason:'Strategic review'};
+       finish('Completed',drafts.length?'Goal drafts pending confirmation':plan.backend_used);
+       return {intent:'answer_question',text:drafts.length?'Review your goals before saving.':plan.headline,
+         advisor:plan,goalDrafts:drafts,trace_id:trace.id};
+     }
+   }
    const snapshot=personal.summary()
    const reply=!manual&&personalAnswer(message,snapshot)
    if(reply){trace.boss_decision={intent:'answer_question',reason:'Local personal summary'};finish('Completed','Local summary');return {...reply,intent:'answer_question',trace_id:trace.id}}
@@ -406,7 +418,7 @@ http.createServer(async(req,res)=>{try{
      return send('text/plain','Preview unavailable');
    }
  }
- if(/^\/api\/(personal\/|calendar(?:[/?]|$)|backup(?:[/?]|$))/.test(req.url)){
+ if(/^\/api\/(advisor\/|personal\/|calendar(?:[/?]|$)|backup(?:[/?]|$))/.test(req.url)){
    let body={}
    if(req.method!=='GET'){
      if(req.headers.origin!=='http://'+host||req.headers['content-type']?.split(';')[0]!=='application/json')throw Error('Invalid request')
@@ -414,6 +426,8 @@ http.createServer(async(req,res)=>{try{
      for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('Request too large')}
      body=JSON.parse(raw||'{}')
    }
+   if(req.url.startsWith('/api/advisor/'))
+     return send('application/json',JSON.stringify(await advisor.request(req.url,req.method,body)))
    return send('application/json',JSON.stringify(await personal.request(req.url,req.method,body)))
  }
  if(req.method==='GET'&&req.url==='/api/clients')return send('application/json',JSON.stringify(listClientWorkspaces(clientsRoot)))
@@ -433,7 +447,7 @@ http.createServer(async(req,res)=>{try{
      return send('application/json',JSON.stringify({ok,lastSuccess,retained}));
    }catch(error){return send('application/json',error.code==='ENOENT'?'{}':'{"ok":false}')}
  }
- if(req.method==='GET'&&['/bloom.css','/bloom.js','/wreath.png'].includes(req.url)){
+ if(req.method==='GET'&&['/bloom.css','/bloom.js','/advisor.js','/wreath.png'].includes(req.url)){
    const type=req.url.endsWith('.png')?'image/png':req.url.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8';
    return send(type,fs.readFileSync(path.join(here,req.url.slice(1))));
  }

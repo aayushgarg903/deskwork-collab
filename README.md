@@ -129,3 +129,23 @@ Close that session and use your original launcher to switch back.
 The optional Edge smoke suite uses a disposable workspace and requires a locally installed Playwright package and Microsoft Edge. It starts its own test server on port 4497. Override DESKWORK_SMOKE_PORT if that port is in use.
 
     node scripts/smoke_personal_os.cjs
+
+## Focus and weekly time
+
+Use **Start Focus** by a Top 3 priority or the play button on a calendar occurrence. Select a category and review the optional sprint. Only one timer can be open across tabs. Pause before a break or shutdown. Running time continues while the dashboard is closed. The floating timer reopens the screen.
+
+Finish saves actual time, excluding pauses, and completes only the selected item if its title and date still match. A linked sprint receives one check-in on the finish date, subject to its normal rules. Discard saves nothing. Calendar and Life → Week show a Focus report for the selected week by finish date.
+
+Ask Jerry “Schedule DSA tomorrow at 6 pm” or “Focus report”. Jerry uses the median of the last ten finished sessions of at least a minute in each named category. It needs two samples. Explicit minutes take precedence. Check the proposed end time before confirming. Existing blocks stay unchanged.
+
+## Strategic advisor
+
+Register trusted absolute local project paths in Settings → Project folders. Deskwork is registered at startup. The scanner samples source text, three project guides and Git metadata. It does not execute project scripts. A root-level test-results.json with a status of passed, failed or skipped, or a boolean success field, supplies the recorded test result. Missing Git data, tests and pitch delivery stay unknown.
+
+In Goals, add a short or long horizon, a measurable outcome and a project or route link. Activity labels reflect linked evidence only. Ask Jerry “What should I do next?” or “My 30-day goal is three paying clients; my 1-year goal is a sustainable SaaS”. Review and confirm goal drafts. A calendar action chooses a free daytime slot. A sprint action starts a seven-day challenge. Do it adds the suggestion to today's Top 3. Open in Code shows local project evidence and a prompt for your editor. No recommendation edits a repository or contacts clients.
+
+Reviews and feedback are stored in the local workspace, including project paths, commit summaries and client slugs. Removing a folder stops future reads and leaves historical reviews intact. Dismiss hides a suggestion, snooze delays it until tomorrow and completed hides it for seven days. Cloud Boost, if explicitly configured for a free tier, can rank anonymous option indexes with topics, weights and horizon counts. File contents, names and raw prompts are excluded from that ranking request. Local structured ranking and offline rules remain available. Full workspace backups include the advisor tables. Personal-only restores do not replace the advisor registry or reviews.
+
+    node scripts/test_focus.mjs
+    node scripts/test_advisor_engine.mjs
+    node scripts/smoke_advisor.cjs

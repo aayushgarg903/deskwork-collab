@@ -1,3 +1,4 @@
+import { initFocus, restoreFocus, focusService, categoryFor, scheduleFocus } from './focus.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -171,7 +172,8 @@ export function parseDump(text, d = today()) {
     });
 }
 
-export function personalOs(db, dir, work = () => ({})) {
+export function personalOs(db, dir, work = () => ({ sprints: [] }), now = Date.now) {
+  initFocus(db, dir);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
   const query = (sql, ...a) => db.prepare(sql).all(...a);
   function atomic(fn) {
@@ -459,6 +461,7 @@ export function personalOs(db, dir, work = () => ({})) {
     check(slot, 'All three priorities are filled. Choose another day.');
     return mutate('top3', { slot, text: source.text, is_completed: 0 }, to, 'PUT');
   }
+  const focus = focusService(db, { now, today, calendar, get, mutate, work });
   function summary(d = today()) {
     const s = {
       date: d,
@@ -479,6 +482,7 @@ export function personalOs(db, dir, work = () => ({})) {
     }
     s.week = days(plus(d, -weekday(d)), 7);
     s.nights = days(plus(d, -6), 7);
+    s.focus = focus.report(s.week);
     s.calendar = calendar(d, 'week');
     s.month = calendar(d, 'month');
     const logged = new Set(s.workouts.map((w) => w.id));
@@ -960,6 +964,11 @@ export function personalOs(db, dir, work = () => ({})) {
       );
     const id = key || body.id || q.get('id'),
       d = date(body.date_key || q.get('date') || today());
+    if (k === 'focus') {
+      if (method === 'GET' && !key) return focus.report(days(plus(d, -weekday(d)), 7));
+      check(method === 'POST' && key && !action);
+      return atomic(() => focus.change(key, body, d));
+    }
     if (k === 'weekly-review' && method === 'GET') return weeklyReview(d);
     if (k === 'top3' && key === 'copy') {
       check(method === 'POST');
@@ -1010,6 +1019,8 @@ export function personalOs(db, dir, work = () => ({})) {
           return { recovered };
         }
         atomic(() => {
+          check(!focus.active(), 'Finish or cancel the active focus timer before restoring');
+          restoreFocus(db, source);
           for (const k of keys) {
             const records = source.prepare('SELECT * FROM ' + table[k]).all();
             run('DELETE FROM ' + table[k]);
@@ -1031,7 +1042,11 @@ export function personalOs(db, dir, work = () => ({})) {
       return { restored: body.file };
     }
     if (k === 'summary' && method === 'GET') return summary(d);
-    if (k === 'brain-dump' && method === 'POST') return parseDump(body.text, d);
+    if (k === 'brain-dump' && method === 'POST') {
+      const estimates = focus.report(days(d, 7)).estimates;
+      const lines = body.text.split('\n').map((line) => line.trim()).filter(Boolean);
+      return parseDump(body.text, d).map((block, i) => scheduleFocus(block, lines[i], estimates));
+    }
     check(
       keys.includes(k) &&
         !['books', 'occurrences', 'habitLogs', 'essentialLogs'].includes(k),
@@ -1052,7 +1067,33 @@ export function personalOs(db, dir, work = () => ({})) {
     check(['POST', 'PUT', 'DELETE'].includes(method));
     return atomic(() => mutate(k, body, d, method, id, action));
   }
-  return { request, summary, calendar };
+  // Called only inside the advisor's action + feedback transaction.
+  function planAction(action, title, duration) {
+    check(db.isTransaction);
+    const day = today();
+    if (action === 'add_top3') {
+      const slots = [1, 2, 3].map((slot) => get('top3', day + ':' + slot));
+      check(!slots.some((x) => x?.text === title), 'Already in Top 3');
+      const slot = slots.findIndex((x) => !x?.text?.trim()) + 1;
+      check(slot, 'Top 3 is full. Free a slot first.');
+      return mutate('top3', { slot, text: title, is_completed: 0 }, day, 'PUT');
+    }
+    check(action === 'schedule_calendar');
+    const now = new Date();
+    const minutes = (t) => +t.slice(0, 2) * 60 + +t.slice(3);
+    for (const date of days(day, 7)) {
+      const items = calendar(date).filter((x) => x.start_time);
+      for (let start = 540; start + duration <= 1200; start += 15) {
+        if (date === day && start <= now.getHours() * 60 + now.getMinutes()) continue;
+        if (items.some((x) => minutes(x.start_time) < start + duration &&
+          (x.end_time ? minutes(x.end_time) : minutes(x.start_time) + 30) > start)) continue;
+        return mutate('calendar', { title, item_type: 'task', start_time: time(start),
+          end_time: time(start + duration) }, date, 'POST');
+      }
+    }
+    throw Error('No free daytime slot in the next seven days');
+  }
+  return { request, summary, calendar, planAction };
 }
 
 export function personalAnswer(message, s) {
@@ -1065,25 +1106,31 @@ export function personalAnswer(message, s) {
   const note =
     '\nGeneral wellness feedback from your Deskwork logs — not medical advice.';
   const preview = (route, body, text) => ({ text, confirm: { route, body } });
-  if (
-    /^add (?:to my list:? )?.+/i.test(message) &&
-    !/(workout|worker|workflow|script|client|site|pitch|agent|server|send|email|file|folder|code|run |execute)/i.test(
-      message,
-    )
-  ) {
-    const body = parseDump(message.replace(/^add (?:to my list:? )?/i, ''))[0];
-    if (body)
-      return preview(
-        'calendar',
-        body,
-        'Add ' +
-          body.title +
-          ' · ' +
-          body.date_key +
-          ' ' +
-          (body.start_time || '') +
-          '?',
-      );
+  if (/^(?:how long|how much time|focus (?:stats|report|summary))/i.test(message) &&
+      /focus|dsa|dine\s*flow|college|client sites/i.test(message)) {
+    const estimates = Object.entries(s.focus.estimates).map(([name, value]) => name + ' · ' + value + ' min');
+    const totals = s.focus.totals.map((x) => x.category + ' · ' +
+      (x.elapsed / 60000).toFixed(1) + ' min actual / ' + x.planned + ' min planned');
+    return { text: 'Focus this week · ' + (totals.join(', ') || 'Not logged yet') +
+      '\nTypical durations · ' + (estimates.join(', ') || 'Finish two sessions of at least one minute in a category.') };
+  }
+  if (/^(add|schedule|plan) .+/i.test(message) &&
+      !/(worker|workflow|script|pitch|agent|server|send|email|file|folder|code|run |execute|build|generate|deploy)/i.test(message)) {
+    const raw = message.replace(/^(add|schedule|plan) (?:to my list:? )?/i, '');
+    const block = parseDump(raw, s.date)[0];
+    const category = block && categoryFor(block.title, block.item_type);
+    const site = /client|site/i.test(message);
+    if (block && (!site || (block.start_time && category === 'Client sites')) &&
+        (/^add /i.test(message) || (block.start_time && category !== 'Other'))) {
+      const body = scheduleFocus(block, raw, s.focus?.estimates);
+      if (category === 'DSA' && body.start_time) body.item_type = 'dsa';
+      if (category === 'Client sites') body.item_type = 'client';
+      const times = body.start_time ? ' · ' + body.start_time + '–' + body.end_time : '';
+      const learned = body.start_time && s.focus?.estimates[category] &&
+        !/\d+\s*(min|hour|hr)/i.test(raw);
+      return preview('calendar', body, 'Add ' + body.title + ' · ' + body.date_key + times +
+        (learned ? ' (typical ' + category + ' focus time)' : '') + '?');
+    }
   }
   const water = message.match(/drank\s+(\d+)\s*ml/i);
   if (water)
@@ -1124,20 +1171,6 @@ export function personalAnswer(message, s) {
         'Complete ' + item.title + '?',
       );
     return { text: 'No matching unfinished DSA reminder.' };
-  }
-  if (/^add .*workout/i.test(message)) {
-    const body = parseDump(message.slice(4))[0];
-    return preview(
-      'calendar',
-      body,
-      'Schedule ' +
-        body.title +
-        ' on ' +
-        body.date_key +
-        ' ' +
-        (body.start_time || '') +
-        '?',
-    );
   }
   if (/^(how.*water|water status)/i.test(message))
     return {

@@ -1,0 +1,143 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { personalOs, today, plus } from '../src/personalOs.mjs';
+import { initSprintsTable, listSprints } from '../src/sprints.mjs';
+import { createAdvisor, declaredGoals, alignment, generateAdvisorPlan, validatePlan } from '../src/advisorEngine.mjs';
+
+function fixture(t) {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'advisor-spec-'));
+  const root=path.join(dir,'Deskwork'),clientsRoot=path.join(dir,'clients');
+  fs.mkdirSync(root);
+  fs.mkdirSync(path.join(clientsRoot,'cafe','site'),{recursive:true});
+  fs.writeFileSync(path.join(clientsRoot,'cafe','site','index.html'),'Preview');
+  const db=new DatabaseSync(path.join(dir,'test.sqlite'));
+  initSprintsTable(db);
+  const personal=personalOs(db,dir,()=>({sprints:listSprints(db)}));
+  const open=()=>createAdvisor(db,{dir,root,clientsRoot,personal});
+  const advisor=open();
+  const call=(k,b,method=b?'POST':'GET')=>advisor.request('/api/advisor/'+k,method,b);
+  t.after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});});
+  return {root,dir,call,db,personal,open};
+}
+test('Goals persist, group and update, and Jerry extracts drafts only',async(t)=>{
+  const {call}=fixture(t);
+  const goals=declaredGoals('My 30-day goal is 3 paying café clients; my 1-year goal is ₹50k/mo SaaS');
+  assert.equal(goals.length,2);
+  assert.deepEqual(await call('goals'),[]);
+  const saved=await call('goals',{goals});
+  const evidence=await call('evidence');
+  assert.deepEqual(evidence.goals.map((g)=>g.group).sort(),['long','short']);
+  assert.equal(saved[0].target_date,plus(today(),30));
+  const paused=await call('goals',{id:saved[0].id,status:'paused'},'PUT');
+  assert.equal(paused.status,'paused');
+  await assert.rejects(call('goals',{title:'Bad',priority:9}));
+  await call('goals',{id:saved[1].id},'DELETE');
+  assert.equal((await call('goals')).length,1);
+});
+test('Git pulse reads a bounded fixture without updating the index or leaking ignored material',async(t)=>{
+  const {root,call,dir}=fixture(t);
+  const git=(...a)=>execFileSync('git',a,{cwd:root,stdio:'pipe'});
+  git('init','-b','review');
+  fs.writeFileSync(path.join(root,'README.md'),'# Fixture');
+  git('add','README.md');
+  git('-c','user.name=Test','-c','user.email=fixture@example.invalid','commit','-m','Base');
+  fs.appendFileSync(path.join(root,'README.md'),'\nTODO: review');
+  for(const f of ['.env','secrets.js','binary.js','node_modules/dependency.js']){
+    fs.mkdirSync(path.dirname(path.join(root,f)),{recursive:true});
+    fs.writeFileSync(path.join(root,f),(f==='binary.js'?'\0':'')+'FIXME: NEVER_EXPORT');
+  }
+  const snapshot=()=>fs.readdirSync(root,{recursive:true}).sort().map((name)=>{
+    const file=path.join(root,name);
+    const stat=fs.statSync(file);
+    return [name,stat.mtimeMs,stat.isFile()?fs.readFileSync(file).toString('base64'):null];
+  });
+  const before=snapshot();
+  const e=await call('evidence');
+  assert.deepEqual(snapshot(),before);
+  const [r]=e.repos;
+  assert.equal(r.branch,'review');
+  assert.equal(r.commits[0].subject,'Base');
+  assert.equal(r.weekCommits,1);
+  assert.ok(r.dirty>=1);
+  assert.equal(r.todo,1);
+  assert.equal(JSON.stringify(e).includes('NEVER_EXPORT'),false);
+  assert.deepEqual(e.clients.needPitch,['cafe']);
+  await assert.rejects(call('repos',{path:root+path.sep+'..'}));
+  await assert.rejects(call('repos',{path:dir+path.sep+'absent'}));
+  const extra=path.join(dir,'DineFlow');
+  fs.mkdirSync(extra);
+  const {id}=await call('repos',{path:extra});
+  await assert.rejects(call('ask',{repo_ids:['not-registered'],prompt:'Review'}));
+  await call('repos',{id},'DELETE');
+  assert.equal((await call('repos')).length,1);
+});
+test('Alignment uses activity, missing links, stale dates and recorded failures',()=>{
+  const repo={id:'a',name:'Test',weekCommits:1};
+  const e={date:today(),repos:[repo]};
+  const cue=()=>alignment({linked_repo:'a',target_date:plus(today(),1)},e).status_cue;
+  assert.equal(cue(),'on_track');
+  repo.weekCommits=0;repo.idleDays=10;
+  assert.equal(cue(),'stalled');
+  repo.idleDays=15;
+  assert.equal(cue(),'neglected');
+  repo.testStatus='failed';
+  assert.equal(cue(),'blocked');
+  e.repos=[];
+  assert.equal(cue(),'no_linked_data');
+});
+test('Offline and invalid model rankings fall back; ranking input excludes private text',async(t)=>{
+  const {call}=fixture(t);
+  await call('goals',{title:'Confidential roadmap',notes:'Never export this'});
+  const e=await call('evidence');
+  const local=await generateAdvisorPlan(e,{rank:async()=>{throw Error('offline')}});
+  assert.ok(local.recommendations.length>=3);
+  assert.equal(local.backend_used,'local rules');
+  assert.ok(local.recommendations.every((r)=>r.ready_prompt && r.actions.includes('add_top3')));
+  assert.equal((await generateAdvisorPlan(e,{rank:async()=>({order:[0,0]})})).backend_used,'local rules');
+  assert.throws(()=>validatePlan({...local,recommendations:[{}]}));
+  let received;
+  const ranked=await generateAdvisorPlan(e,{rank:async(input)=>{
+    received=input;
+    return {order:input.options.map((x)=>x.i).reverse(),backend:'test'};
+  }});
+  assert.equal(ranked.backend_used,'test');
+  assert.doesNotMatch(JSON.stringify(received),/Confidential|Never export|cafe|Deskwork/);
+});
+test('Dismissals and snoozes survive reopen; no automatic work or duplicate actions',async(t)=>{
+  const {call,open,personal,db}=fixture(t);
+  const plan=await call('ask',{prompt:'What should I do next?'});
+  const [a,b,c]=plan.recommendations;
+  const apply=(r,action)=>call('action',{snapshot_id:plan.id,rec_key:r.key,action});
+  assert.equal(personal.summary().top3.length,0);
+  await apply(a,'dismiss');
+  await apply(b,'snooze');
+  const later=await open().ask({prompt:'Review my work'});
+  assert.ok(!later.recommendations.some((r)=>[a.key,b.key].includes(r.key)));
+  assert.equal((await apply(c,'add_top3')).result.text,c.title);
+  await assert.rejects(apply(c,'add_top3'));
+  assert.equal(personal.summary().top3.length,1);
+  const task=(await apply(c,'schedule_calendar')).result;
+  assert.ok(personal.calendar(task.date_key).some((x)=>x.id===task.id));
+  await apply(c,'save_goal');
+  assert.equal((await call('goals')).length,1);
+  await apply(c,'create_sprint');
+  assert.equal(listSprints(db).length,1);
+  await assert.rejects(apply(c,'send'));
+  assert.equal((await call('history')).length,2);
+});
+test('Recorded test failures block linked goals; missing personal observations remain unknown',async(t)=>{
+  const {call,root}=fixture(t);
+  fs.writeFileSync(path.join(root,'test-results.json'),JSON.stringify({status:'failed'}));
+  await call('goals',{title:'Release',horizon:'days_30',linked_repo:'deskwork'});
+  const e=await call('evidence');
+  assert.equal(e.goals[0].status_cue,'blocked');
+  assert.equal(e.execution.sleep.average,null);
+  assert.equal(e.execution.protein.average,null);
+  assert.equal(e.execution.water.average,null);
+  assert.equal(e.balance.imbalance,'missing_long');
+});

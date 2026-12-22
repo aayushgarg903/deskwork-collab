@@ -168,6 +168,7 @@
       ]);
       if (ticket !== seq) return;
       [s, clients, home, { files: backupFiles }, templates] = data;
+      syncFocus(s.focus.active, s.focus.now);
       p = s.profile;
       applyLook(JSON.parse(p.look));
       paint();
@@ -229,7 +230,10 @@
       workflows: () => '',
       sprints: challenges,
     };
+    const previousAdvisor = view.querySelector('#advisorNext');
     view.innerHTML = pages[route]();
+    if (previousAdvisor && $('advisorNext')) $('advisorNext').replaceWith(previousAdvisor);
+    window.DeskAdvisor.mount(view, toast);
     if (route === 'history')
       fillOvernight($('night'), false).catch((e) => toast(e.message));
     if (route === 'calendar') {
@@ -408,6 +412,7 @@
         ...Object.entries({
           profile: 'Profile & targets',
           ai: 'Local AI & Cloud Boost',
+          repos: 'Project folders',
           look: 'Look',
           widgets: 'Widgets & layout',
           backup: 'Backup & restore',
@@ -416,7 +421,7 @@
             `<a class="${k === sub ? 'current' : ''}" href="#/settings#${k}">${v}</a>`,
         ),
       ) +
-      (sub === 'ai'
+      (sub === 'repos' ? '<div id="advisorRepos"></div>' : sub === 'ai'
         ? ''
         : sub === 'widgets'
           ? layoutEditor()
@@ -756,6 +761,94 @@
       B('Sort it', 'sort', '', 'primary'),
     ) +
     '<div id="preview"></div>';
+  const focusButton = (x, compact = false) => compact
+    ? `<button type="button" class="start-focus" data-os="startFocus" data-arg="${h(x.id + ':' + x.date_key)}" title="Start Focus · ${h(x.title)}" aria-label="Start Focus · ${h(x.title)}">▶</button>`
+    : B('Start Focus', 'startFocus', x.id + ':' + x.date_key);
+  const focusPill = document.createElement('button');
+  focusPill.id = 'focusPill';
+  focusPill.dataset.os = 'openFocus';
+  focusPill.hidden = true;
+  document.body.append(focusPill);
+  let currentFocus, offset = 0;
+  function duration(ms) {
+    const seconds = Math.floor(ms / 1000);
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .map((n) => String(n).padStart(2, '0')).join(':');
+  }
+  function tickFocus() {
+    const x = currentFocus;
+    if (!x) return;
+    const elapsed = x.elapsed + (x.running == null ? 0 : Math.max(0, Date.now() + offset - x.running));
+    const delta = x.planned * 60000 - elapsed;
+    focusPill.textContent = (x.running == null ? 'Paused · ' : 'Focus · ') + duration(elapsed);
+    if (!$('focusTime')) return;
+    $('focusTime').textContent = duration(elapsed);
+    $('focusDelta').textContent = duration(Math.abs(delta)) + (delta < 0 ? ' over plan' : ' remaining');
+    $('focusRing').style.setProperty('--progress', Math.min(360, elapsed * 360 / (x.planned * 60000)) + 'deg');
+  }
+  function syncFocus(x, serverTime) {
+    const changed = currentFocus?.id !== x?.id || currentFocus?.running !== x?.running;
+    currentFocus = x;
+    offset = serverTime - Date.now();
+    focusPill.hidden = !x;
+    if (changed && $('focusTime') && modal.open) {
+      if (x) showFocus();
+      else modal.close();
+    }
+    tickFocus();
+  }
+  setInterval(tickFocus, 500);
+  function showFocus() {
+    const x = currentFocus;
+    if (!x) return;
+    const running = x.running != null;
+    drawer('Focus',
+      '<div id="focusScreen"><small>' + h(x.category) + ' · ' + x.planned + ' min planned</small>' +
+      '<h2>' + h(x.title) + '</h2><div id="focusRing"><div><small>' +
+      (running ? 'In focus' : 'Paused') +
+      '</small><strong id="focusTime" role="timer"></strong><span id="focusDelta"></span></div></div>' +
+      group(B(running ? 'Pause' : 'Resume', running ? 'pauseFocus' : 'resumeFocus', x.id),
+        B('Finish', 'finishFocus', x.id, 'primary')) +
+      group(B('Minimize', 'close'), B('Discard', 'cancelFocus', x.id)) +
+      '<small>Finish saves your time and completes this item' +
+      (x.sprint ? ' with a sprint check-in' : '') + '.</small></div>');
+    tickFocus();
+  }
+  async function prepareFocus(kind, target, day, title) {
+    const data = await request('focus/setup', 'POST', { kind, target, date_key: day, title });
+    if (data.active) {
+      syncFocus(data.active, data.now);
+      return showFocus();
+    }
+    const { category, planned, sprint, sprints } = data;
+    const spec = JSON.stringify({ kind, target, date_key: day, title });
+    drawer('Start Focus',
+      '<h3>' + h(title) + '</h3><p>' + fmt(day) + '</p>' +
+      '<label>Category<select id="focusCategory">' + s.focus.categories.map((name) =>
+        '<option' + (category === name ? ' selected' : '') + '>' + h(name) + '</option>').join('') +
+      '</select></label>' +
+      field('Planned minutes', planned ?? s.focus.estimates[category] ?? 30, 'number',
+        'id="focusPlan" min="1" max="1440" required ' + (planned ? 'readonly' : '')) +
+      '<label>Sprint check-in on finish<select id="focusSprint"><option value="">No sprint</option>' +
+      sprints.map((x) => '<option value="' + h(x.id) + '"' + (x.id === sprint ? ' selected' : '') +
+        '>' + h(x.title) + '</option>').join('') + '</select></label>' +
+      group(B('Begin focus', 'beginFocus', spec, 'primary')));
+  }
+  function focusReport() {
+    const f = s.focus;
+    drawer('Focus report',
+      '<h3>' + fmt(s.week[0]) + ' – ' + fmt(s.week[6]) + '</h3>' +
+      '<small>Planned minutes · Actual time (hh:mm:ss)</small>' +
+      (f.totals.map((x) => group('<b>' + h(x.category) + '</b>',
+        x.planned + ' min · ' + duration(x.elapsed))).join('') || '<p>' + missing + '</p>') +
+      '<h3>Jerry’s scheduling estimates</h3>' +
+      (Object.entries(f.estimates).map(([name, value]) => group(h(name), value + ' min')).join('') ||
+        '<p>Finish two sessions of at least one minute in the same category to get an estimate.</p>') +
+      '<small>Median of up to 10 recent sessions per category, excluding Other and sessions under one minute.</small>' +
+      (f.recent.length ? '<h3>Recent sessions</h3>' : '') +
+      f.recent.map((x) => '<p><b>' + h(x.title) + '</b><br>' + h(x.category) + ' · ' +
+        x.planned + ' min · ' + duration(x.elapsed) + '</p>').join(''));
+  }
   const task = (x) => taskRow(x);
   const taskRow = (x, extra = '') =>
     group(
@@ -765,6 +858,7 @@
         'calToggle',
         x.id + ':' + x.date_key,
       ),
+      focusButton(x),
       B('Edit', 'edit', 'calendar:' + x.id),
       extra,
     );
@@ -778,8 +872,9 @@
             'priority',
             x?.text || '',
             'text',
-            `data-slot="${i + 1}" placeholder="${label}"`,
+            `data-slot="${i + 1}" data-day="${d}" placeholder="${label}"`,
           ),
+          B('Start Focus', 'priorityFocus', i + 1),
         );
       })
       .join('');
@@ -884,6 +979,7 @@
         B(editing ? 'Done' : 'Edit widgets', 'customize'),
       ) +
       strip() +
+      '<div id="advisorNext"></div>' +
       '<p>' +
       h(
         s.workSummary.next
@@ -1018,6 +1114,7 @@
         B('Previous week', 'date', shift(d, -7)),
         B('Today', 'date', local()),
         B('Next week', 'date', shift(d, 7)),
+        B('Focus report', 'focusReport'),
         s.week[0] <= local() ? B('Weekly review', 'weeklyReview') : '',
       ) +
       '<h3>' + fmt(s.week[0]) + ' – ' + fmt(s.week[6]) + '</h3>' +
@@ -1372,6 +1469,7 @@
     const head =
       '<h1>Calendar</h1>' +
       group(
+        B('Focus report', 'focusReport'),
         B('‹', 'step', -1),
         input('month', d.slice(0, 7), 'month', 'id="month"'),
         B('›', 'step', 1),
@@ -1426,20 +1524,11 @@
           { length: new Date(+d.slice(0, 4), +d.slice(5, 7), 0).getDate() },
           (_, i) => {
             const day = shift(first, i);
-            return B(
-              i +
-                1 +
-                list
-                  .filter((x) => x.date_key === day)
-                  .map(
-                    (x) =>
-                      `<small class="${x.item_type}">● ${h(x.title)}</small>`,
-                  )
-                  .join(''),
-              'day',
-              day,
-              day === d ? 'current' : '',
-            );
+            return '<div class="monthDay">' +
+              B(i + 1, 'day', day, day === d ? 'current' : '') +
+              list.filter((x) => x.date_key === day).map((x) =>
+                '<div>' + focusButton(x, true) + B(h(x.title), 'day', day, x.item_type) + '</div>',
+              ).join('') + '</div>';
           },
         ).join('') +
         '</div>'
@@ -1483,7 +1572,7 @@
         .map((x, i) => {
           const start = mins(x.start_time),
             height = x.end_time ? mins(x.end_time) - start : 30;
-          return `<div class="block ${x.item_type} ${x.is_completed ? 'done' : ''}" data-item="${x.id}" style="top:${start}px;height:${height}px;left:${overlaps[i].left}%;width:${overlaps[i].width}%" title="${h(x.title)}">${B(x.is_completed ? '✓' : '○', 'calToggle', x.id + ':' + day)}${x.start_time} ${h(x.title)}<i></i></div>`;
+          return `<div class="block ${x.item_type} ${x.is_completed ? 'done' : ''}" data-item="${x.id}" style="top:${start}px;height:${height}px;left:${overlaps[i].left}%;width:${overlaps[i].width}%" title="${h(x.title)}">${focusButton(x, true)}${B(x.is_completed ? '✓' : '○', 'calToggle', x.id + ':' + day)}${x.start_time} ${h(x.title)}<i></i></div>`;
         })
         .join('')}${day === local() ? '<div id="nowLine"></div>' : ''}</div>`;
     };
@@ -1644,7 +1733,7 @@
       .join('')}</div>`;
     const radar = `<svg class="radar" viewBox="0 0 100 100">${[2, 4, 6, 8, 10].map((n) => `<polygon points="${poly(Array(8).fill(n))}"/>`).join('')}<polygon id="shape" points="${poly(scores.map((x) => x || 0))}"/></svg>`;
     return (
-      '<h1>Goals</h1>' +
+      '<h1>Goals</h1><div id="advisorHub"></div>' +
       strip() +
       '<div class="bento">' +
       card('Mind Maps', map) +
@@ -1742,6 +1831,55 @@
   async function act(action, arg, button) {
     const [k, id, date] = arg.split(':');
     switch (action) {
+      case 'startFocus': {
+        const item = [...s.calendar, ...s.month, ...s.upcoming, ...s.workSummary.overdue]
+          .find((x) => x.id === k && x.date_key === id);
+        if (!item) return toast('Refresh to see this block');
+        return prepareFocus('calendar', k, id, item.title);
+      }
+      case 'priorityFocus': {
+        const title = document.querySelector('[data-slot="' + arg + '"]').value;
+        if (!title.trim()) return toast('Enter a priority first');
+        await prioritySave;
+        return prepareFocus('top3', d + ':' + arg, d, title);
+      }
+      case 'openFocus': {
+        const data = await request('focus');
+        syncFocus(data.active, data.now);
+        return showFocus();
+      }
+      case 'focusReport':
+        return focusReport();
+      case 'beginFocus': {
+        if (!$('focusPlan').reportValidity()) return;
+        const x = await request('focus/start', 'POST', {
+          ...JSON.parse(arg), category: $('focusCategory').value,
+          planned: +$('focusPlan').value, sprint: $('focusSprint').value,
+        });
+        syncFocus(x, x.now);
+        return showFocus();
+      }
+      case 'pauseFocus':
+      case 'resumeFocus': {
+        const x = await request(action === 'pauseFocus' ? 'focus/pause' : 'focus/resume', 'POST', { id: arg });
+        return syncFocus(x, x.now);
+      }
+      case 'cancelFocus':
+      case 'finishFocus': {
+        const cancel = action === 'cancelFocus';
+        if (cancel && !confirm('Discard this timer without saving time or completing the item?')) return;
+        const x = await request(cancel ? 'focus/cancel' : 'focus/finish', 'POST', { id: arg });
+        modal.close();
+        syncFocus(null, Date.now());
+        await load();
+        if (!cancel) drawer('Focus saved',
+          '<h2>' + h(x.title) + '</h2><p>' + h(x.category) + ' · ' + x.planned +
+          ' min planned · ' + duration(x.elapsed) + ' actual</p><p>' +
+          (x.completed ? 'Item complete.' : 'Item changed or removed. Only time was saved.') +
+          (x.sprint ? (x.credited ? ' Sprint checked in today.' : ' Sprint unavailable.') : '') +
+          '</p>' + B('Done', 'close'));
+        return;
+      }
       case 'menu':
         document.body.classList.toggle('expanded');
         break;
@@ -1945,7 +2083,7 @@
                     ' · ' +
                     x.date_key +
                     ' ' +
-                    (x.start_time || '') +
+                    (x.start_time || '') + (x.end_time ? '–' + x.end_time : '') +
                     ' ' +
                     x.title,
                 ),
@@ -2138,13 +2276,13 @@
       }).catch(report);
     if (c.id === 'month' && c.value) changeDate(c.value + '-01');
     if (c.dataset.slot)
-      write('top3', { slot: +c.dataset.slot, text: c.value }, 'PUT', false)
+      prioritySave = write('top3', { slot: +c.dataset.slot, text: c.value }, 'PUT', false)
         .then((x) => {
           s.top3 = s.top3.filter((t) => t.id !== x.id).concat(x);
         })
         .catch(report);
   });
-  let autosave;
+  let autosave, prioritySave;
   view.addEventListener('input', (e) => {
     const c = e.target;
     if (c.id === 'reflection') {
@@ -2225,6 +2363,7 @@
         request('summary?date=' + local()),
       ]);
       home = latest;
+      syncFocus(stats.focus.active, stats.focus.now);
       if (s.date === stats.date) s = stats;
       $('badge').textContent = alerts().reduce((n, a) => n + a[0], 0) || '';
     } catch {}

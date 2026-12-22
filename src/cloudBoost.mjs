@@ -195,5 +195,23 @@ export function createCloudBoost(db,{localPlan,localGenerate=localStructured,fet
     return generateHeavyPlanOrCode(planningPrompt(goal,resources),schema,
       localPlan?{fallback:()=>localPlan(goal,resources)}:undefined);
   }
-  return {settings,save,generateHeavyPlanOrCode,generatePlan,withTrace,annotateTrace};
+  async function rankAdvisor(input) {
+    const count=input.options.length;
+    const schema={type:'object',required:['order'],additionalProperties:false,properties:{
+      order:{type:'array',minItems:count,maxItems:count,items:{type:'integer',minimum:0,maximum:count-1}}
+    }};
+    let backend='Cloud Boost';
+    const prompt='Rank every option index exactly once by horizon, score and urgency. Return JSON order only. '+JSON.stringify(input);
+    const fallback=async()=>{
+      backend='local Ollama';
+      return localGenerate(prompt,schema);
+    };
+    let timeout;
+    try {
+      const result=await Promise.race([generateHeavyPlanOrCode(prompt,schema,{fallback}),
+        new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Ranking timeout')),10000)})]);
+      return {order:result.order,backend};
+    } finally {clearTimeout(timeout)}
+  }
+  return {settings,save,generateHeavyPlanOrCode,generatePlan,withTrace,annotateTrace,rankAdvisor};
 }

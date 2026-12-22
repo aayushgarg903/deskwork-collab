@@ -799,3 +799,113 @@ body[data-route] .tile > h2 {
   border-color: color-mix(in srgb, currentColor 16%, transparent);
   overflow-wrap: anywhere;
 }
+
+/* Focus stays accessible outside the full-screen timer. */
+body[data-route] #focusPill {
+  position: fixed;
+  z-index: 40;
+  bottom: 14px;
+  left: calc(var(--rail) + 8px);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  border-radius: 24px;
+  padding: 10px;
+  font-size: 12px;
+}
+#focusPill[hidden] { display: none !important; }
+body[data-route] #drawer:has(#focusScreen) {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+  margin: 0;
+  background: radial-gradient(ellipse at top, var(--panel), var(--bg) 80%);
+  backdrop-filter: blur(45px);
+}
+#focusScreen {
+  text-align: center;
+  max-width: 640px;
+  margin: 4vh auto;
+  overflow-wrap: anywhere;
+}
+#focusScreen .line { justify-content: center; margin: 18px 0; }
+#focusScreen h2 { font-size: clamp(22px, 4vw, 38px); }
+#focusRing {
+  display: grid;
+  padding: 9px;
+  border-radius: 50%;
+  margin: 3vh auto;
+  width: min(76vw, 44vh, 390px);
+  aspect-ratio: 1;
+  background: conic-gradient(var(--accent) var(--progress, 0deg), var(--edge) 0);
+  box-shadow: 0 0 60px var(--soft);
+}
+#focusRing > div {
+  border-radius: 50%;
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  background: var(--bg);
+}
+#focusTime { font-size: min(11vw, 6.5vh, 54px); font-variant-numeric: tabular-nums; }
+#os .monthDay {
+  height: 118px;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+#os .monthDay > div { display: flex; align-items: center; }
+#os .monthDay button {
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#os .monthDay > button { width: 100%; }
+#os .start-focus { flex: 0 0 auto; color: var(--ink); cursor: pointer; }
+#os .block .start-focus { float: right; font-size: 11px; line-height: 15px; }
+
+.advisor {
+  margin: 14px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.advisor h3, .advisor p { margin: 6px 0; }
+.advisor small { display: block; color: var(--sub); line-height: 1.5; }
+.advisor .line { gap: 7px; }
+.advisor button { font-size: 13px; padding: 7px 12px; }
+.advisor summary { cursor: pointer; margin: 8px 0; }
+.advisor [role=alert] { font-weight: 600; }
+.ad-grid, .ad-editor {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+.ad-rec {
+  border: 1px solid var(--edge);
+  background: var(--glass);
+  border-radius: 18px;
+  padding: 14px;
+  min-width: 0;
+  margin: 10px 0;
+}
+.ad-goal { padding: 10px 0; border-bottom: 1px solid var(--edge); }
+.ad-pill {
+  display: inline-block;
+  border-radius: 20px;
+  padding: 3px 10px;
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  font-size: 12px;
+}
+.advisor :is(label,input,select) { min-width: 0; max-width: 100%; }
+.advisor .line > input { flex: 1 1 200px; }
+#advisorNext .ad-rec { background: none; padding: 0; border: none; margin-bottom: 0; }
+#advisorNext .ad-rec h3 { margin-top: 4px; }

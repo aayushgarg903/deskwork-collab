@@ -396,6 +396,7 @@ el('localChat').onsubmit=async event=>{
   try{
     const result=await api('jerry/command',{message});
     answer.textContent=result.text;
+    if(result.advisor||result.goalDrafts?.length)window.DeskAdvisor.chat(response,result);
     if(result.confirm)window.confirmQuickLog(response,result.confirm);
     const details=document.createElement('details');
     details.innerHTML='<summary>How Jerry did this</summary><section></section>';

@@ -400,6 +400,37 @@ const child = require('child_process').fork('./server.mjs', [], {
       );
     }
 
+    await fill('[data-slot="3"]', 'DineFlow design');
+    await act('priorityFocus', 3);
+    assert.equal(await loc('#focusCategory').inputValue(), 'DineFlow');
+    await fill('#focusPlan', '20');
+    await act('beginFocus');
+    await loc('#focusTime').waitFor();
+    assert.ok(await loc('#drawer').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await act('pauseFocus');
+    await p.reload();
+    await act('openFocus');
+    await act('resumeFocus');
+    await act('finishFocus');
+    await close();
+    const focused = await get('personal/summary');
+    assert.ok(focused.top3.some((x) => x.slot === 3 && x.is_completed));
+    assert.equal(focused.focus.totals[0].planned, 20);
+    await tab('calendar');
+    await act('mode', 'Day');
+    await click('.block.dsa .start-focus');
+    assert.equal(await loc('#focusPlan').inputValue(), '30');
+    await act('beginFocus');
+    await act('finishFocus');
+    await close();
+    await act('focusReport');
+    assert.match(await loc('#drawer').innerText(), /DineFlow/);
+    await close();
+    await act('mode', 'Month');
+    await click('.monthDay .start-focus');
+    await act('beginFocus');
+    await act('cancelFocus');
+    assert.equal((await get('personal/focus')).active, null);
     assert.deepEqual(errors, []);
     console.log('PASS Edge smoke, zero console errors');
   } finally {
