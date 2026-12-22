@@ -172,6 +172,27 @@ export function parseDump(text, d = today()) {
     });
 }
 
+// Lead storage is optional. Never run schema SQL from a snapshot.
+function restoreLeads(db, source) {
+  const count = source.prepare(
+    "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name IN ('leads','lead_events')",
+  ).get().n;
+  if (!count) return;
+  if (count !== 2) throw Error('Incomplete lead backup');
+
+  db.exec('DELETE FROM lead_events; DELETE FROM leads');
+  for (const table of ['leads', 'lead_events']) {
+    const columns = db.prepare('PRAGMA table_info(' + table + ')').all().map(c => c.name);
+    const saved = source.prepare('PRAGMA table_info(' + table + ')').all();
+    if (saved.length !== columns.length || saved.some(c => !columns.includes(c.name)))
+      throw Error('Incompatible lead backup');
+    const names = columns.map(c => '"' + c.replaceAll('"', '""') + '"').join(',');
+    const insert = db.prepare(`INSERT INTO ${table} (${names}) VALUES (${columns.map(() => '?')})`);
+    for (const row of source.prepare(`SELECT * FROM ${table}`).iterate())
+      insert.run(...columns.map(c => row[c]));
+  }
+}
+
 export function personalOs(db, dir, work = () => ({ sprints: [] }), now = Date.now) {
   initFocus(db, dir);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -1021,6 +1042,7 @@ export function personalOs(db, dir, work = () => ({ sprints: [] }), now = Date.n
         atomic(() => {
           check(!focus.active(), 'Finish or cancel the active focus timer before restoring');
           restoreFocus(db, source);
+          restoreLeads(db, source);
           for (const k of keys) {
             const records = source.prepare('SELECT * FROM ' + table[k]).all();
             run('DELETE FROM ' + table[k]);

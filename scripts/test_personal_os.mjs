@@ -455,3 +455,28 @@ test('Priority copy refuses full days, past dates, completed and edited sources'
   await assert.rejects(call('top3/copy', body), /changed/);
   assert.equal(summary().top3.length, 4);
 });
+
+test('Restore replaces leads and events together and preserves both for older snapshots', async (t) => {
+  const { db, call } = fixture(t);
+  const old = await call('backup', {});
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE leads(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE lead_events(lead_id INTEGER REFERENCES leads(id), note TEXT);
+    INSERT INTO leads VALUES(1,'Original');
+    INSERT INTO lead_events VALUES(1,'Called')`);
+  const saved = await call('backup', {});
+  db.exec(`DELETE FROM lead_events; DELETE FROM leads;
+    INSERT INTO leads VALUES(2,'Current');
+    INSERT INTO lead_events VALUES(2,'New')`);
+  const restore = ({ file }) => call('backup/restore', { file, confirm: file });
+  const read = () => db.prepare('SELECT id,name,note FROM leads JOIN lead_events ON id=lead_id')
+    .all().map(row => [row.id, row.name, row.note]);
+  await restore(old);
+  assert.deepEqual(read(), [[2, 'Current', 'New']]);
+  await restore(saved);
+  assert.deepEqual(read(), [[1, 'Original', 'Called']]);
+  db.exec(`UPDATE leads SET name='Later';
+    CREATE TRIGGER reject_event BEFORE INSERT ON lead_events BEGIN SELECT RAISE(ABORT,'blocked'); END`);
+  await assert.rejects(restore(saved), /blocked/);
+  assert.deepEqual(read(), [[1, 'Later', 'Called']]);
+});
