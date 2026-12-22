@@ -980,6 +980,36 @@
       (s.habits.length ? '<h3>Habits</h3>' + list('habits', s.habitLogs, 'habit_id') : '') +
       (s.essentials.length ? '<h3>Essentials</h3>' + list('essentials', s.essentialLogs, 'essential_id') : ''));
   }
+  async function weeklyReview() {
+    const { current, previous } = await request('weekly-review?date=' + d);
+    const range = (x) => fmt(x.first) + ' – ' + fmt(x.last);
+    const done = (x) => x.total ? x.done + ' / ' + x.total : 'None planned';
+    const count = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
+    const metrics = [
+      ['Tasks completed', (x) => done(x.tasks)],
+      ['Priorities completed', (x) => done(x.priorities)],
+      ['Workouts', (x) => x.sessions ? count(x.sessions, 'session') + ' on ' + count(x.trainingDays, 'day') : missing],
+      ['Training time', (x) => x.minutes == null ? missing : x.minutes + ' min (' + x.timed + '/' + x.sessions + ' timed)'],
+      ['Average sleep', (x) => x.sleep == null ? missing : x.sleep.toFixed(1) + ' h (' + count(x.nights, 'night') + ')'],
+      ['Average daily water', (x) => x.water == null ? missing : Math.round(x.water) + ' ml (' + count(x.waterDays, 'day') + ')'],
+      ['Days with habit check-ins', (x) => x.habitDays || missing],
+    ];
+    drawer('Weekly review',
+      '<h3>' + range(current) + '</h3><small>Compared with ' + range(previous) +
+      '. Averages include logged days only.</small>' +
+      metrics.map(([name, value]) =>
+        '<p><b>' + name + '</b><br>' + value(current) +
+        ' <small>· Previous week: ' + value(previous) + '</small></p>',
+      ).join('') +
+      '<h3>Unfinished priorities</h3>' +
+      (current.unfinished.length
+        ? '<small>Copy to the first free slot. The original stays in place.</small>' +
+          current.unfinished.map((x) => group(
+            h(fmt(x.date_key) + ' · ' + x.text),
+            B('Copy to another day', 'copyPriority', JSON.stringify(x)),
+          )).join('')
+        : 'No unfinished priorities for these dates.'));
+  }
   function weekPlan() {
     const logged = sum(s.weekPlan, 'sessions');
     const planned = sum(s.weekPlan, 'planned');
@@ -988,6 +1018,7 @@
         B('Previous week', 'date', shift(d, -7)),
         B('Today', 'date', local()),
         B('Next week', 'date', shift(d, 7)),
+        s.week[0] <= local() ? B('Weekly review', 'weeklyReview') : '',
       ) +
       '<h3>' + fmt(s.week[0]) + ' – ' + fmt(s.week[6]) + '</h3>' +
       meter('Workouts logged', logged || null, p.workouts_per_week) +
@@ -1729,6 +1760,32 @@
             group(link('Life'), link('Settings')),
         );
         break;
+      case 'weeklyReview':
+        return weeklyReview();
+      case 'copyPriority': {
+        const source = JSON.parse(arg);
+        const first = source.date_key < local() ? local() : shift(source.date_key, 1);
+        return drawer('Copy priority',
+          '<p>' + h(source.text) + '</p>' +
+          field('Destination date', first, 'date', 'id="priorityDate" min="' + first + '" required') +
+          group(B('Back', 'weeklyReview'), B('Copy to first free slot', 'savePriority', arg, 'primary')));
+      }
+      case 'savePriority': {
+        const source = JSON.parse(arg);
+        const input = $('priorityDate');
+        if (!input.reportValidity()) return;
+        const to = input.value;
+        const normalize = (value) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+        const occupied = s.top3.filter((x) => x.date_key === to && x.text?.trim());
+        if (occupied.some((x) => normalize(x.text) === normalize(source.text)))
+          throw Error('This priority is already on that day');
+        if (occupied.length >= 3) throw Error('All three priorities are filled. Choose another day.');
+        const result = await write('top3/copy', {
+          source: source.id, text: source.text, to,
+        });
+        modal.close();
+        return toast('Copied to ' + fmt(result.date_key) + ' · Priority ' + result.slot);
+      }
       case 'movePlan':
         return movePlan(k, id);
       case 'confirmMove': {

@@ -211,13 +211,17 @@ const child = require('child_process').fork('./server.mjs', [], {
     assert.equal(state.habitLogs.length, 1);
     assert.equal(state.meals[0].protein_g, 32);
     assert.equal(state.reading[0].pages, 0);
+    await fill('[data-slot="2"]', 'Read <notes>');
+    await loc('[data-slot="2"]').blur();
+    await wait();
     console.log('overview ok');
     await tab('calendar');
     await drag('.block.event', 0.6, 0.4, 168, -60);
     await drag('.block.event i', 0.5, 0.5, 0, 30);
-    assert.match(
-      await loc('.block.event').getAttribute('style'),
-      /top:900px;height:60px/,
+    await p.reload();
+    assert.deepEqual(
+      await loc('.block.event').evaluate((el) => [el.style.top, el.style.height]),
+      ['900px', '60px'],
     );
     console.log('move/resize ok');
     await act('mode', 'Day');
@@ -323,6 +327,18 @@ const child = require('child_process').fork('./server.mjs', [], {
     await click('.week-day button:text-is("Edit session")');
     assert.equal(await loc('#drawer input[name=duration_min]').inputValue(), '35');
     await close();
+    await act('weeklyReview');
+    assert.match(await loc('#drawer').innerText(), /35 min/);
+    assert.match(await loc('#drawer').innerText(), /Read <notes>/);
+    await act('copyPriority');
+    const destination = await loc('#priorityDate').inputValue();
+    await act('savePriority');
+    await p.reload();
+    await act('life', 'Week');
+    const copied = await get('personal/summary?date=' + destination);
+    assert.equal(copied.workSummary.top3[0].text, 'Read <notes>');
+    assert.equal(copied.workSummary.top3[0].is_completed, 0);
+    assert.ok(copied.top3.some((x) => x.date_key === state.date && x.text === 'Read <notes>'));
     const originalLog = logged.habitLogs[0];
     await act('checklist', originalLog.date_key);
     const checkKey = 'habits:' + originalLog.habit_id + ':' + originalLog.date_key;

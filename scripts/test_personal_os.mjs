@@ -374,3 +374,84 @@ test('Stale edits, newly marked rest days and logged sessions block workout move
   await call('calendar/' + block.id + '/toggle', {});
   await assert.rejects(call(path), /logged session/);
 });
+test('Weekly review uses observed days, distinguishes zero from missing, and crosses years', async (t) => {
+  const { call } = fixture(t);
+  const day = '2024-12-30';
+  const next = plus(day, 1);
+  await call('water', { date_key: day, amount_ml: 400 });
+  await call('water', { date_key: day, amount_ml: 200 });
+  await call('water', { date_key: next, amount_ml: 300 });
+  await call('recovery', { date_key: day, sleep_hours: 0 }, 'PUT');
+  await call('recovery', { date_key: next, sleep_hours: 8 }, 'PUT');
+  await call('recovery', { date_key: plus(day, 2), is_rest_day: 1 }, 'PUT');
+  await call('workouts', { date_key: day, title: 'Gym' });
+  await call('workouts', { date_key: day, title: 'Walk', duration_min: 25 });
+  const habit = await call('habits', { title: 'Read' });
+  await call('habits/' + habit.id + '/toggle', { date_key: day });
+  const task = await call('calendar', {
+    title: 'Study', date_key: day, item_type: 'task', recurrence: 'daily',
+  });
+  await call('calendar/' + task.id + '/toggle', { date_key: next });
+  const { current, previous } = await call('weekly-review?date=2025-01-01');
+  assert.equal(current.first, day);
+  assert.equal(current.last, '2025-01-05');
+  assert.deepEqual(current.tasks, { total: 7, done: 1 });
+  assert.equal(current.water, 450);
+  assert.equal(current.waterDays, 2);
+  assert.equal(current.sleep, 4);
+  assert.equal(current.nights, 2);
+  assert.equal(current.sessions, 2);
+  assert.equal(current.trainingDays, 1);
+  assert.equal(current.minutes, 25);
+  assert.equal(current.timed, 1);
+  assert.equal(current.habitDays, 1);
+  assert.equal(previous.minutes, null);
+  assert.equal(previous.sleep, null);
+  assert.equal(previous.water, null);
+});
+test('Week to date excludes future days and compares matching weekdays', async (t) => {
+  const { call } = fixture(t);
+  await call('workouts', { title: 'Tomorrow', date_key: plus(d, 1) });
+  await call('workouts', { title: 'Prior', date_key: plus(d, -7) });
+  await call('workouts', { title: 'Later', date_key: plus(d, -6) });
+  const { current, previous } = await call('weekly-review');
+  assert.equal(current.last, d);
+  assert.equal(previous.last, plus(d, -7));
+  assert.equal(previous.first, plus(current.first, -7));
+  assert.equal(current.sessions, 0);
+  assert.equal(previous.sessions, 1);
+  await assert.rejects(call('weekly-review?date=' + plus(d, 7)), /not started/);
+});
+test('Copy a priority into an empty slot, preserving both days and rejecting duplicates', async (t) => {
+  const { call, summary } = fixture(t);
+  const to = plus(d, 1);
+  const source = await call('top3', { slot: 1, text: 'Study graphs' }, 'PUT');
+  await call('top3', { slot: 2, text: 'Done', is_completed: 1 }, 'PUT');
+  const { current } = await call('weekly-review');
+  assert.deepEqual(current.priorities, { done: 1, total: 2 });
+  assert.equal(current.unfinished[0].id, source.id);
+  await call('top3', { date_key: to, slot: 1, text: 'Keep', is_completed: 1 }, 'PUT');
+  await call('top3', { date_key: to, slot: 2, text: ' ', is_completed: 1 }, 'PUT');
+  const body = { source: source.id, text: source.text, to };
+  const copy = await call('top3/copy', body);
+  assert.equal(copy.slot, 2);
+  assert.equal(copy.is_completed, 0);
+  await assert.rejects(call('top3/copy', body), /already/);
+  assert.equal(summary().top3.find((x) => x.id === source.id).text, source.text);
+  assert.equal(summary().top3.find((x) => x.id === to + ':1').is_completed, 1);
+});
+test('Priority copy refuses full days, past dates, completed and edited sources', async (t) => {
+  const { call, summary } = fixture(t);
+  const source = await call('top3', { slot: 1, text: 'Read' }, 'PUT');
+  const to = plus(d, 1);
+  const body = { source: source.id, text: source.text, to };
+  await assert.rejects(call('top3/copy', { ...body, to: d }));
+  for (const slot of [1, 2, 3])
+    await call('top3', { date_key: to, slot, text: 'Keep ' + slot }, 'PUT');
+  await assert.rejects(call('top3/copy', body), /filled/);
+  await call('top3', { slot: 1, text: 'Updated' }, 'PUT');
+  await assert.rejects(call('top3/copy', body), /changed/);
+  await call('top3', { slot: 1, text: 'Read', is_completed: 1 }, 'PUT');
+  await assert.rejects(call('top3/copy', body), /changed/);
+  assert.equal(summary().top3.length, 4);
+});

@@ -407,6 +407,58 @@ export function personalOs(db, dir, work = () => ({})) {
     return { title, start_time, end_time, choices,
       version: JSON.stringify([title, start_time, end_time, item_type, recurrence, source.origin]) };
   }
+  function weeklyReview(d) {
+    const start = plus(d, -weekday(d));
+    const observed = days(start, 7).filter((day) => day <= today());
+    check(observed.length, 'This week has not started yet');
+    function period(first) {
+      const dates = days(first, observed.length);
+      const entries = (k) => query(
+        'SELECT * FROM ' + table[k] + ' WHERE date_key BETWEEN ? AND ? ORDER BY date_key',
+        first, dates.at(-1),
+      );
+      const tasks = calendar(first, 'week').filter((x) =>
+        dates.includes(x.date_key) && x.item_type === 'task');
+      const priorities = entries('top3').filter((x) => x.text?.trim());
+      const completion = (items) => ({
+        done: items.filter((x) => x.is_completed).length, total: items.length,
+      });
+      const workouts = entries('workouts');
+      const timed = workouts.filter((x) => x.duration_min != null);
+      const sleep = entries('recovery').filter((x) => x.sleep_hours != null);
+      const sum = (items, key) => items.reduce((n, x) => n + x[key], 0);
+      const water = entries('water');
+      const dayCount = (items) => new Set(items.map((x) => x.date_key)).size;
+      return {
+        first, last: dates.at(-1), tasks: completion(tasks),
+        priorities: completion(priorities),
+        unfinished: priorities.filter((x) => !x.is_completed),
+        sessions: workouts.length, trainingDays: dayCount(workouts),
+        minutes: timed.length ? sum(timed, 'duration_min') : null,
+        timed: timed.length,
+        sleep: sleep.length ? sum(sleep, 'sleep_hours') / sleep.length : null,
+        nights: sleep.length,
+        water: water.length ? sum(water, 'amount_ml') / dayCount(water) : null,
+        waterDays: dayCount(water),
+        habitDays: dayCount(entries('habitLogs')),
+      };
+    }
+    return { current: period(start), previous: period(plus(start, -7)) };
+  }
+  function copyPriority(body) {
+    const source = get('top3', body.source);
+    check(source?.text?.trim() && source.text === body.text && !source.is_completed,
+      'Priority changed. Reopen the weekly review.');
+    const to = date(body.to);
+    check(to > source.date_key && to >= today(), 'Choose a later day, today or later');
+    const slots = [1, 2, 3].map((slot) => get('top3', to + ':' + slot));
+    const normalize = (value) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+    check(!slots.some((x) => x?.text && normalize(x.text) === normalize(source.text)),
+      'This priority is already on that day');
+    const slot = slots.findIndex((x) => !x?.text?.trim()) + 1;
+    check(slot, 'All three priorities are filled. Choose another day.');
+    return mutate('top3', { slot, text: source.text, is_completed: 0 }, to, 'PUT');
+  }
   function summary(d = today()) {
     const s = {
       date: d,
@@ -908,6 +960,11 @@ export function personalOs(db, dir, work = () => ({})) {
       );
     const id = key || body.id || q.get('id'),
       d = date(body.date_key || q.get('date') || today());
+    if (k === 'weekly-review' && method === 'GET') return weeklyReview(d);
+    if (k === 'top3' && key === 'copy') {
+      check(method === 'POST');
+      return atomic(() => copyPriority(body));
+    }
     if (k === 'calendar' && action === 'move') {
       if (method === 'GET') return moveOptions(id, d);
       check(method === 'POST');
