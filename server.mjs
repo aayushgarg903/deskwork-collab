@@ -508,7 +508,8 @@ http.createServer(async(req,res)=>{try{
  const opportunityRoute=req.url.match(/^\/api\/opportunities\/([a-f0-9]+)\/action$/);
  if(opportunityRoute)return send('application/json',JSON.stringify(night.action(opportunityRoute[1],b.action)));
  if(req.url==='/api/automations/enabled'){
-   if(typeof b.enabled!=='boolean'||!db.prepare('UPDATE workflows SET is_enabled=? WHERE id=?').run(Number(b.enabled),b.id).changes)
+   if(typeof b.enabled!=='boolean'||!db.prepare(`UPDATE workflows SET is_enabled=?,
+     config=json_set(config,'$.scheduleChangedAt',?) WHERE id=?`).run(Number(b.enabled),Date.now(),b.id).changes)
      throw Error('Invalid workflow or status.');
    return send('application/json',JSON.stringify({enabled:b.enabled}));
  }
@@ -529,6 +530,7 @@ http.createServer(async(req,res)=>{try{
  if(req.url==='/api/save'){const w={id:id||randomUUID(),name:String(b.name||'').trim().slice(0,80),root:b.action==='mcp'?'':folder(b.root),...mcpConfig(b),lookup:b.action==="reels"&&b.lookup===true,report:b.report===true,action:b.action,freq:b.freq,at:b.at};if(!w.name||!['inventory','words','lines','reels','mcp'].includes(w.action)||!['daily','manual'].includes(w.freq)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.at))throw Error('Invalid workflow settings');const previous=all().find(item=>item.id===w.id);
  const minutes=b.minutes_saved_per_run??previous?.minutes_saved_per_run??10;
  if(!Number.isInteger(minutes)||minutes<0||minutes>1440)throw Error('Enter an estimate from 0 to 1440 minutes.');
+ w.scheduleChangedAt=Date.now();
  db.prepare('INSERT INTO workflows(id,config,minutes_saved_per_run) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,minutes_saved_per_run=excluded.minutes_saved_per_run').run(w.id,JSON.stringify(w),minutes);id=w.id}
  else if(req.url==='/api/delete')deleteWorkflow(id);
  else if(req.url==='/api/end-task')endTask(id,b.runId);
@@ -547,11 +549,30 @@ http.createServer(async(req,res)=>{try{
  }else throw Error('Unknown endpoint');
  send('application/json',JSON.stringify({id}))
  }catch(e){res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({error:e.message}))}
-}).listen(port,'127.0.0.1',()=>{process.send?.({ready:true});void localStatus();void reloadMcp();console.log('Deskwork: http://'+host)});
-setInterval(()=>{const n=new Date(),day=n.toDateString(),time=n.toTimeString().slice(0,5);night.tick(n);for(const w of all())if(w.is_enabled&&w.freq==='daily'&&w.at===time&&!db.prepare('SELECT 1 FROM runs WHERE wid=? AND day=?').get(w.id,day)){try{execute(w,'Scheduled',day)}catch(e){const failedId=randomUUID();db.prepare('INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?,?,?)').run(failedId,w.id,Date.now(),'Scheduled','Failed',e.message,null,day);runTrace(failedId)}}},2000);
-
-
-
-
-
-
+}).listen(port,'127.0.0.1',()=>{process.send?.({ready:true});void localStatus();void reloadMcp().then(()=>{registryReady=true; runDaily(new Date())});console.log('Deskwork: http://'+host)});
+let registryReady=false;
+const alreadyScheduled=db.prepare('SELECT 1 FROM runs WHERE wid=? AND day=?');
+function runDaily(now){
+ const day=now.toDateString(), clock=now.toTimeString().slice(0,5);
+ for(const w of all()){
+   if(!w.is_enabled || w.freq!=='daily' || w.at>clock)continue;
+   if(w.action==='mcp' && !registryReady)continue;
+   // Legacy workflows predate the edit timestamp. Only consider today's local slot.
+   const [hour,minute]=w.at.split(':').map(Number);
+   const due=new Date(now).setHours(hour,minute,0,0);
+   if(w.at<clock && w.scheduleChangedAt>due)continue;
+   if(alreadyScheduled.get(w.id,day))continue;
+   try{execute(w,'Scheduled',day)}
+   catch(e){
+     const failedId=randomUUID();
+     const result=db.prepare('INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?,?,?)')
+       .run(failedId,w.id,Date.now(),'Scheduled','Failed',e.message,null,day);
+     if(result.changes)runTrace(failedId);
+   }
+ }
+}
+setInterval(()=>{
+ const now=new Date();
+ night.tick(now);
+ runDaily(now);
+},2000);
