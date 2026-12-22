@@ -1,3 +1,5 @@
+import {personalOs,personalAnswer} from './src/personalOs.mjs'
+import {listClientWorkspaces,readClientPitch} from './src/clientWorkspace.mjs'
 import {SPRINT_PRESETS} from './src/sprintPresets.mjs';
 import {buildDailyBrief} from './src/dailyBrief.mjs';
 import {initSprintsTable, createSprint, listSprints, evaluateMissedDays, checkinSprint} from './src/sprints.mjs';
@@ -104,6 +106,13 @@ function commandContext(){
 const team=createTeam(db,{mcp,storeTrace,readTrace,generate:boost.generatePlan});
 const draftTeam=(message,trace,manual,options)=>boost.withTrace(trace,()=>team.draft(message,trace,manual,options));
 const workers=createWorkers(db,{workspace:process.env.DESKWORK_WORKSPACE||here,storeTrace,readTrace,generate:generateWorker});
+const clientsRoot=path.join(process.env.DESKWORK_WORKSPACE||here,'clients')
+const personal=personalOs(db,data,()=>({
+ clients:listClientWorkspaces(clientsRoot).length,
+ sprints:listSprints(db).filter(x=>x.status==='active'),
+ approvals:db.prepare("SELECT count(*) n FROM pending_approval WHERE status='pending'").get().n+team.pending().length+workers.pending().length,
+ failures:db.prepare("SELECT count(*) n FROM runs WHERE status='Failed' AND time>=?").get(Date.now()-7*86400000).n
+}))
 function teamState(){
  const state=team.state();
  state.pending.push(...workers.pending());
@@ -142,6 +151,9 @@ async function command(message,manual=null){
    permission_check:'auto_approved',result:{}};
  const finish=(status,summary)=>{trace.result={status,summary:summarize(summary),duration_ms:Date.now()-trace.trigger.timestamp};storeTrace(trace)};
  try{
+   const snapshot=personal.summary()
+   const reply=!manual&&personalAnswer(message,snapshot)
+   if(reply){trace.boss_decision={intent:'answer_question',reason:'Local personal summary'};finish('Completed','Local summary');return {...reply,intent:'answer_question',trace_id:trace.id}}
    if(!manual && briefAnswers.has(message.trim())){
      const text=briefAnswers.get(message.trim())();
      trace.boss_decision={intent:'answer_question',reason:'Read the requested Daily Brief information locally.'};
@@ -164,6 +176,8 @@ async function command(message,manual=null){
      return {...proposal,intent:'run_worker',text:'Review the offline build for '+build.output+'. Nothing will be published or sent.'};
    }
    const context=commandContext();
+   const {waterAdvice,nutritionAdvice,restAdvice,workSummary}=snapshot
+   context.personal={waterAdvice,nutritionAdvice,restAdvice,workSummary:{...workSummary,tasks:workSummary.tasks.map(t=>t.title).slice(0,5),overdue:workSummary.overdue.length,sprints:workSummary.sprints.length}};
    const input=message.trim();
    const namedWorkflow=context.workflows.some(w=>w.name && input.toLowerCase().includes(w.name.toLowerCase()));
    const request=input.replace(/^(?:please\s+|(?:can|could|would) you\s+|i (?:need|want) you to\s+)+/i,'');
@@ -392,6 +406,19 @@ http.createServer(async(req,res)=>{try{
      return send('text/plain','Preview unavailable');
    }
  }
+ if(/^\/api\/(personal\/|calendar(?:[/?]|$)|backup(?:[/?]|$))/.test(req.url)){
+   let body={}
+   if(req.method!=='GET'){
+     if(req.headers.origin!=='http://'+host||req.headers['content-type']?.split(';')[0]!=='application/json')throw Error('Invalid request')
+     let raw='';req.setEncoding('utf8')
+     for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('Request too large')}
+     body=JSON.parse(raw||'{}')
+   }
+   return send('application/json',JSON.stringify(await personal.request(req.url,req.method,body)))
+ }
+ if(req.method==='GET'&&req.url==='/api/clients')return send('application/json',JSON.stringify(listClientWorkspaces(clientsRoot)))
+ const pitch=req.url.match(/^\/api\/clients\/([a-zA-Z0-9_-]+)\/pitch$/)
+ if(req.method==='GET'&&pitch)return send('application/json',JSON.stringify(readClientPitch(clientsRoot,pitch[1])))
  if(req.method==='GET'&&req.url==='/'){let html=fs.readFileSync(path.join(here,'dashboard.html'),'utf8');return send('text/html; charset=utf-8',html.replace(/setInterval\(\(\)=>\{let n=new Date\(\)[\s\S]*?<\/script>/,'</script><script src="/live.js"></script>'))}
  if(req.method==='GET'&&req.url==='/api/sprints/presets')return send('application/json',JSON.stringify(SPRINT_PRESETS));
  if(req.method==='GET'&&req.url==='/api/daily-brief')return send('application/json',JSON.stringify(dailyBrief()));

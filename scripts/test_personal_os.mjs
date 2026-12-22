@@ -1,0 +1,220 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { personalOs, personalAnswer, today, plus } from '../src/personalOs.mjs';
+const d = today();
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-life-'));
+  const db = new DatabaseSync(path.join(dir, 'test.sqlite'));
+  const app = personalOs(db, dir, () => ({ sprints: [] }));
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const call = (k, b, method = b ? 'POST' : 'GET') =>
+    app.request(
+      '/api/' + (/^(calendar|backup)/.test(k) ? '' : 'personal/') + k,
+      method,
+      b,
+    );
+  return { db, app, dir, call, summary: () => app.summary() };
+}
+test('Profile, targets and ordered widgets survive initialization', async (t) => {
+  const { call, db, dir } = fixture(t);
+  await call('profile', { name: 'Local', water_ml: 2500 }, 'PUT');
+  await call('widgets', { layout: [{ key: 'Sleep', hidden: true }] }, 'PUT');
+  const x = personalOs(db, dir).summary();
+  assert.equal(x.profile.water_ml, 2500);
+  assert.equal(x.widgets[0].hidden, true);
+  await assert.rejects(call('profile', { water_ml: 0 }, 'PUT'));
+});
+test('Water, glass, bottle and undo', async (t) => {
+  const { call, summary } = fixture(t);
+  await call('water', { amount_ml: 250 });
+  await call('water', { amount_ml: 500 });
+  assert.equal(summary().waterAdvice.logged, 750);
+  await call('water/undo', {});
+  assert.equal(summary().waterAdvice.logged, 250);
+  await assert.rejects(call('water', { amount_ml: -1 }));
+});
+test('Vegetarian meals, macro gaps, essentials', async (t) => {
+  const { call, summary } = fixture(t);
+  for (const name of ['Eggs', 'Chicken', 'pea protein powder', 'Whey'])
+    await assert.rejects(call('meals', { name }));
+  await call('meals', { name: 'Dal', calories: 450, protein_g: 20 });
+  assert.equal(summary().nutritionAdvice.proteinGap, 140);
+  const x = await call('essentials', { title: 'Seeds' });
+  await call('essentials/' + x.id + '/toggle', {});
+  assert.equal(summary().essentialLogs.length, 1);
+  await call('essentials', { id: x.id }, 'DELETE');
+  assert.equal(summary().essentialLogs.length, 0);
+});
+test('Exercise, linked calendar and recovery signals', async (t) => {
+  const { call, summary } = fixture(t);
+  const row = {
+    name: 'curl',
+    muscle_group: 'biceps',
+    sets: 3,
+    reps: 8,
+    weight_kg: 10,
+  };
+  const w = await call('workouts', {
+    title: 'Arms',
+    exercises_json: [row],
+    schedule: '13:00',
+  });
+  assert.deepEqual(JSON.parse(w.exercises_json), [row]);
+  assert.ok(summary().calendar.some((x) => x.linked_ref === w.id));
+  await call(
+    'recovery',
+    { sleep_hours: 6.5, bedtime: '23:30', wake_time: '06:00', energy_score: 3 },
+    'PUT',
+  );
+  assert.equal(summary().restAdvice.rest, true);
+  assert.equal(summary().restAdvice.average, 6.5);
+  assert.equal(summary().recovery[0].wake_time, '06:00');
+  await assert.rejects(call('recovery', { focus_score: 11 }, 'PUT'));
+});
+test('Top 3, habits and weekday toggles', async (t) => {
+  const { call, summary } = fixture(t);
+  await call('top3', { text: 'Focus', slot: 1 }, 'PUT');
+  await call('top3', { slot: 1, is_completed: 1 }, 'PUT');
+  assert.equal(summary().workSummary.top3[0].text, 'Focus');
+  const x = await call('habits', { title: 'Walk', habit_of_week: 1 });
+  const toggle = () =>
+    call('habits/' + x.id + '/toggle', { date_key: plus(d, -1) });
+  await toggle();
+  assert.equal(summary().habitLogs.length, 1);
+  await toggle();
+  assert.equal(summary().habitLogs.length, 0);
+});
+test('Reading, journal, streak slip and undo', async (t) => {
+  const { call, summary } = fixture(t);
+  await call('reading', { title: 'Book', target: 15 });
+  for (const delta of [1, 1, -1]) await call('reading', { delta });
+  assert.equal(summary().reading[0].pages, 1);
+  await call('journal', { one_line_text: 'Today' }, 'PUT');
+  assert.equal(summary().journal[0].one_line_text, 'Today');
+  const x = await call('streaks', { title: 'Steady', start_date: plus(d, -3) });
+  await call('streaks/' + x.id + '/slip', {});
+  assert.equal(summary().streaks[0].current_days, 0);
+  await call('streaks/' + x.id + '/undo', {});
+  assert.equal(summary().streaks[0].start_date, x.start_date);
+});
+test('Life Wheel, Mind Map and custom CRUD', async (t) => {
+  const { call, summary } = fixture(t);
+  await call('life-wheel', { scores: { Mind: 8, Work: 6 } }, 'PUT');
+  assert.equal(summary()['life-wheel'].length, 2);
+  const node = await call('mindmap', {
+    title: 'Goal',
+    parent_id: summary().mindmap[0].id,
+  });
+  await call('mindmap', { id: node.id, progress_pct: 55 }, 'PUT');
+  assert.equal(summary().mindmap.at(-1).progress_pct, 55);
+  const x = await call('custom', { label: 'Study', value: '3' });
+  await call('custom', { id: x.id, value: '4' }, 'PUT');
+  assert.equal(summary().custom[0].value, '4');
+  await call('custom', { id: x.id }, 'DELETE');
+  assert.equal(summary().custom.length, 0);
+});
+test('Brain dump and chat never log without confirmation', async (t) => {
+  const { call, summary } = fixture(t);
+  const tasks = await call('brain-dump', {
+    text: 'dentist tue 4pm\ngym every mon wed fri 7am\nbuy oats',
+  });
+  assert.equal(tasks[0].start_time, '16:00');
+  assert.equal(tasks[1].recurrence_days_json, '[0,2,4]');
+  assert.equal(tasks[2].item_type, 'task');
+  for (const m of [
+    'I drank 500 ml water',
+    'I slept 6.5 hours and feel sore',
+    'I had my banana oat shake',
+    'Mark DSA morning done',
+    'Add arm workout at 6 pm today',
+  ])
+    assert.ok(personalAnswer(m, summary()).confirm);
+  assert.equal(summary().water.length, 0);
+  assert.equal((await call('calendar')).length, 3);
+});
+test('Day week month expansion, completion, move, resize and permanent deletion', async (t) => {
+  const { call, db, dir } = fixture(t);
+  const [item] = await call('calendar');
+  await call('calendar/' + item.id + '/toggle', {});
+  assert.equal((await call('calendar'))[0].is_completed, 1);
+  assert.equal((await call('calendar?date=' + plus(d, 1)))[0].is_completed, 0);
+  for (const view of ['week', 'month']) {
+    const slots = await call('calendar?view=' + view);
+    assert.equal(
+      new Set(slots.map((x) => x.id + x.date_key)).size,
+      slots.length,
+    );
+  }
+  const x = await call('calendar', {
+    title: 'Task',
+    start_time: '09:00',
+    end_time: '10:00',
+  });
+  await call(
+    'calendar',
+    { id: x.id, date_key: plus(d, 1), start_time: '12:00', end_time: '13:30' },
+    'PUT',
+  );
+  assert.equal(
+    (await call('calendar?date=' + plus(d, 1))).find((y) => y.id === x.id)
+      .end_time,
+    '13:30',
+  );
+  for (const row of [x, ...(await call('calendar'))])
+    await call('calendar', { id: row.id }, 'DELETE');
+  assert.equal(personalOs(db, dir).calendar(d).length, 0);
+});
+test('Missing signals, targets and overdue tasks', async (t) => {
+  const { call, summary } = fixture(t);
+  assert.equal(summary().waterAdvice.pace, 'Not logged yet');
+  assert.equal(summary().restAdvice.average, null);
+  assert.equal(summary().nutritionAdvice.kcalGap, null);
+  await call('calendar', { title: 'Late', date_key: plus(d, -1) });
+  assert.equal(summary().workSummary.overdue.length, 1);
+  await call('water', { amount_ml: 3500 });
+  assert.equal(summary().waterAdvice.pace, 'met');
+});
+test('SQLite backup integrity and bounded restore', async (t) => {
+  const { call, summary } = fixture(t);
+  const { file } = await call('backup', {});
+  assert.ok((await call('backup/status')).files.includes(file));
+  await call('water', { amount_ml: 250 });
+  await assert.rejects(call('backup/restore', { file: '../test.sqlite' }));
+  const { recovered } = await call('backup/recover', { file, confirm: file });
+  const copy = new DatabaseSync(path.join(recovered, 'workspace.sqlite'), {
+    readOnly: true,
+  });
+  assert.equal(copy.prepare('SELECT count(*) n FROM water_logs').get().n, 0);
+  copy.close();
+  assert.equal(summary().water.length, 1);
+  await call('backup/restore', { file, confirm: file });
+  assert.equal(summary().water.length, 0);
+});
+test('Dragging one recurring block preserves the rest of the series', async (t) => {
+  const { call } = fixture(t);
+  const [first] = await call('calendar');
+  const next = plus(d, 1);
+  await call(
+    'calendar',
+    {
+      id: first.id,
+      date_key: next,
+      occurrence: d,
+      start_time: '10:00',
+      end_time: '10:45',
+    },
+    'PUT',
+  );
+  assert.equal((await call('calendar')).length, 2);
+  const items = await call('calendar?date=' + next);
+  assert.equal(items.length, 4);
+  assert.equal(items.find((x) => x.id === first.id).start_time, '11:30');
+  assert.equal(items.find((x) => x.linked_ref === first.id).end_time, '10:45');
+});

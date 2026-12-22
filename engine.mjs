@@ -108,7 +108,7 @@ export async function routeCommand(message, context) {
         options:{temperature:0,num_ctx:4096,num_predict:350},
         messages:[
           {role:'system',content:'Route a Deskwork command. Use run_workflow only for an explicit request to run a specific saved workflow. Use only its listed id. Use draft_workflow for a single automation. Use draft_plan for complex goals or missing capabilities. Answer dashboard questions from the supplied metadata only. Never claim to have read a file. If ambiguous, clarify. Use text for the answer or question and reason for one short sentence.'},
-          {role:'user',content:JSON.stringify({message,workflows,total:context.workflows.length,recent_runs:context.recent_runs})},
+          {role:'user',content:JSON.stringify({message,workflows,total:context.workflows.length,recent_runs:context.recent_runs,personal:context.personal})},
           {role:'assistant',content:'JSON: '}
         ]})
     });

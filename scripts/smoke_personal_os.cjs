@@ -1,0 +1,322 @@
+const { chromium } = require('playwright');
+const fs = require('fs'),
+  path = require('path'),
+  assert = require('assert');
+const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'os-smoke-')),
+  port = Number(process.env.DESKWORK_SMOKE_PORT || 4497),
+  url = 'http://127.0.0.1:' + port;
+const client = path.join(root, 'clients', 'demo');
+fs.mkdirSync(path.join(client, 'site'), { recursive: true });
+fs.writeFileSync(path.join(client, 'profile.json'), '{}');
+fs.writeFileSync(path.join(client, 'pitch.md'), 'Local sample pitch');
+fs.writeFileSync(
+  path.join(client, 'site', 'index.html'),
+  '<title>Offline</title>Sample',
+);
+const child = require('child_process').fork('./server.mjs', [], {
+  env: {
+    ...process.env,
+    DESKWORK_DATA: root,
+    DESKWORK_WORKSPACE: root,
+    DESKWORK_PORT: String(port),
+    DESKWORK_EXTERNAL_OLLAMA: '1',
+  },
+});
+(async () => {
+  await Promise.race([
+    require('events').once(child, 'message'),
+    require('events')
+      .once(child, 'exit')
+      .then(() => {
+        throw Error('Test server exited');
+      }),
+  ]);
+  const b = await chromium.launch({ channel: 'msedge' });
+  try {
+    const p = await b.newPage({
+      viewport: { width: 1440, height: 940 },
+      reducedMotion: 'reduce',
+    });
+    p.setDefaultTimeout(3100);
+    const errors = [];
+    p.on('pageerror', (e) => {
+      console.log(e.stack.slice(0, 300));
+      errors.push(e.message);
+    });
+    p.on('console', (m) => {
+      if (m.type() === 'error') {
+        console.log(m.text());
+        errors.push(m.text());
+      }
+    });
+    p.on('dialog', (m) => {
+      console.log('DIALOG', m.message());
+      m.accept();
+    });
+    p.on('response', async (r) => {
+      if (r.status() >= 400)
+        console.log(r.status(), r.url(), (await r.text()).slice(0, 130));
+    });
+    const wait = async (ms = 150) => p.waitForTimeout(ms),
+      loc = (s) => p.locator(s).first(),
+      click = async (s) => {
+        await loc(s).click();
+        await wait();
+      },
+      act = (a, x) =>
+        click(
+          '[data-os="' + a + '"]' + (x == null ? '' : '[data-arg="' + x + '"]'),
+        ),
+      tab = async (a) => {
+        await click('#rail a[href="#/' + a + '"]');
+        assert.equal(new URL(p.url()).hash, '#/' + a);
+      },
+      fill = (s, x) => loc(s).fill(x),
+      save = () => click('#drawer form button.primary');
+    const get = async (endpoint) =>
+      (await p.request.get(url + '/api/' + endpoint)).json();
+    await p.goto(url);
+    await wait(500);
+    const close = async () => {
+      await p.keyboard.press('Escape');
+      await wait(60);
+    };
+    const drag = async (s, x, y, dx, dy) => {
+      let l = loc(s);
+      await l.scrollIntoViewIfNeeded();
+      let box = await l.boundingBox();
+      let a = box.x + x * box.width,
+        c = box.y + y * box.height;
+      await p.mouse.move(a, c);
+      await p.mouse.down();
+      await p.mouse.move(a + dx, c + dy, { steps: 6 });
+      await p.mouse.up();
+      await wait(300);
+    };
+    await act('menu');
+    await act('menu');
+    for (const name of [
+      'calendar',
+      'life',
+      'goals',
+      'sprints',
+      'clients',
+      'workflows',
+      'history',
+      'team',
+      'settings',
+      'overview',
+    ]) {
+      await tab(name);
+      console.log(name, (await p.locator('body').innerText()).slice(70, 115));
+    }
+    for (const name of [
+      'calendar',
+      'life',
+      'goals',
+      'sprints',
+      'workflows',
+      'team',
+      'overview',
+    ])
+      await click('#top a[href="#/' + name + '"]');
+    await tab('clients');
+    await act('pitch', 'demo');
+    assert.match(await loc('#drawer').innerText(), /Local sample pitch/);
+    await close();
+    const nextPage = p.waitForEvent('popup');
+    await click('#os a[href="/preview/demo/"]');
+    const preview = await nextPage;
+    await preview.waitForLoadState();
+    assert.equal(await preview.title(), 'Offline');
+    await preview.close();
+    await tab('sprints');
+    await act('challenge');
+    await click('.sprintGrid button');
+    assert.equal((await get('sprints'))[0].completed_days, 1);
+    await tab('settings');
+    await fill('#os input[name=name]', 'Sample user');
+    await click('[data-save=profile] button');
+    assert.equal((await get('personal/profile')).name, 'Sample user');
+    await click('a[href="#/settings#ai"]');
+    await click('#settingsView summary');
+    await loc('#boostSave').waitFor();
+    await tab('overview');
+    await p.goBack();
+    await wait();
+    await p.goForward();
+    await p.reload();
+    await wait(500);
+    for (const a of ['bell', 'avatar', 'quick']) {
+      await act(a);
+      await close();
+    }
+    for (const a of [
+      'task',
+      'calendar',
+      'water',
+      'meals',
+      'workouts',
+      'recovery',
+      'habits',
+      'sprint',
+      'workflow',
+    ]) {
+      await act('quick');
+      await click('#drawer [data-arg="' + a + '"]');
+      await close();
+    }
+    await act('customize');
+    await act('layout', '0:1');
+    await act('layout', '1:-1');
+    await act('customize');
+    await click('.dotcup');
+    await act('water', 250);
+    await act('water', 500);
+    await act('undoWater');
+    await act('shake');
+    await click('.dial input');
+    await click('summary:has-text("Exact times")');
+    await fill('input[name=bedtime]', '23:00');
+    await fill('input[name=wake_time]', '07:00');
+    await click('form[data-save=times] button');
+    await drag('.bars label:last-child input', 0.5, 0.6, 0, -18);
+    await act('gym');
+    await act('recover', 'stretch');
+    await act('toggle');
+    await act('quick', 'habits');
+    await fill('#drawer input[name=title]', 'Walk');
+    await save();
+    await click('.tile:has(h2:text-is("Habits")) button');
+    await fill('[data-slot="1"]', 'Focus');
+    await act('priority', 1);
+    await act('pages', 1);
+    await act('pages', -1);
+    await act('quick', 'streaks');
+    await fill('#drawer input[name=title]', 'No soda');
+    await save();
+    await act('slip');
+    await act('undoSlip');
+    await fill('#reflection', 'OK');
+    await wait(500);
+    await fill('#dump', 'dentist tue 4pm\nbuy oats');
+    await act('sort');
+    await act('confirm');
+    await act('confirm');
+    const state = await get('personal/summary');
+    assert.equal(state.waterAdvice.logged, 688);
+    assert.equal(state.journal[0].one_line_text, 'OK');
+    assert.equal(state.top3[0].is_completed, 1);
+    assert.equal(state.essentialLogs.length, 1);
+    assert.equal(state.habitLogs.length, 1);
+    assert.equal(state.meals[0].protein_g, 32);
+    assert.equal(state.reading[0].pages, 0);
+    console.log('overview ok');
+    await tab('calendar');
+    await drag('.block.event', 0.6, 0.4, 168, -60);
+    await drag('.block.event i', 0.5, 0.5, 0, 30);
+    assert.match(
+      await loc('.block.event').getAttribute('style'),
+      /top:900px;height:60px/,
+    );
+    console.log('move/resize ok');
+    await act('mode', 'Day');
+    await loc('#nowLine').waitFor();
+    await act('mode', 'Month');
+    await click('.month .current');
+    await loc('#nowLine').waitFor();
+    await tab('goals');
+    await act('edit');
+    await close();
+    await drag('input[name=Mind]', 0.2, 0.5, 90, 0);
+    await loc('.pixels i').hover();
+    await click('[data-save=wheel] button');
+    await tab('settings');
+    await click('a[href="#/settings#look"]');
+    for (const t of await p.locator('[data-os=theme]').all()) await t.click();
+    await click('[data-save=look] button');
+    await click('a[href="#/settings#backup"]');
+    await act('backup');
+    await wait(450);
+    await tab('life');
+    for (const t of [
+      'Water',
+      'Meals',
+      'Workouts',
+      'Recovery',
+      'Habits',
+      'Reading',
+      'Custom',
+    ])
+      await act('life', t);
+    await tab('overview');
+    await click('#jerry');
+    for (const msg of [
+      'Should I eat more today?',
+      'Should I rest or train?',
+      'What work is left?',
+      'I drank 500 ml water',
+    ]) {
+      await fill('#question', msg);
+      await click('#sendQuestion');
+      await wait(220);
+    }
+    await click('button:text-is("Confirm Log")');
+    await close();
+    assert.equal((await get('personal/summary')).waterAdvice.logged, 1188);
+    console.log('chat ok');
+    await act('quick', 'workouts');
+    await act('exercise');
+    await fill('#drawer fieldset input[name=name]', 'Hammer curls');
+    await save();
+    assert.equal((await get('personal/summary')).workouts.length, 2);
+    await act('quick', 'meals');
+    await act('preset', 1);
+    await save();
+    assert.equal((await get('personal/summary')).meals.length, 2);
+    await tab('life');
+    await act('life', 'Custom');
+    await act('quick', 'custom');
+    await fill('#drawer input[name=label]', 'Study');
+    await fill('#drawer input[name=value]', '2');
+    await save();
+    assert.equal((await get('personal/summary')).custom.length, 1);
+    await act('delete');
+    assert.equal((await get('personal/summary')).custom.length, 0);
+    await tab('overview');
+    await p.setViewportSize({ width: 390, height: 844 });
+    for (const name of [
+      'calendar',
+      'life',
+      'goals',
+      'sprints',
+      'clients',
+      'workflows',
+      'history',
+      'team',
+      'settings',
+      'overview',
+    ]) {
+      await tab(name);
+      assert.equal(
+        await p.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth,
+        ),
+        0,
+        name + ' horizontal overflow',
+      );
+    }
+
+    assert.deepEqual(errors, []);
+    console.log('PASS Edge smoke, zero console errors');
+  } finally {
+    await b.close();
+  }
+})().finally(async () => {
+  if (child.exitCode === null) {
+    const end = require('events').once(child, 'exit');
+    child.kill();
+    await end;
+  }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+});

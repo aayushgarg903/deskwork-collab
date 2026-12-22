@@ -172,7 +172,7 @@ el('form').onsubmit=async event=>{
   saveButton.disabled=runAfter.disabled=true;
   try{
     const saved=await api('save',{...currentDraft(),id:editing});
-    selected=saved.id;
+    go(saved.id);
     el('panel').close();
     await refresh();
     if(start)await run(flows.find(f=>f.id===saved.id));
@@ -308,7 +308,7 @@ aiButton.textContent='◈　Settings';
 aiButton.onclick=()=>go(settingsSelection);
 const chips=document.createElement('div');
 chips.className='promptChips';
-for(const message of ['Check my sprints','Plan a dental clinic website','Hire a new specialist']){
+for(const message of ["Should I eat more today?","Should I rest or train?","What work is left?","How's my water?","Check my sprints","Build a sample dental clinic website"]){
   const chip=document.createElement('button');
   chip.type='button';
   chip.textContent=message;
@@ -389,13 +389,14 @@ el('localChat').onsubmit=async event=>{
   prompt.textContent=message;
   const response=document.createElement('article');
   const answer=document.createElement('p');
-  answer.textContent='Disco is planning…';
+  answer.textContent='Jerry is planning…';
   response.append(answer);
   discoHistory.append(prompt,response);
   el('question').value='';
   try{
     const result=await api('jerry/command',{message});
     answer.textContent=result.text;
+    if(result.confirm)window.confirmQuickLog(response,result.confirm);
     const details=document.createElement('details');
     details.innerHTML='<summary>How Jerry did this</summary><section></section>';
     details.ontoggle=()=>{if(details.open)showTrace(details.querySelector('section'),result.trace_id)};

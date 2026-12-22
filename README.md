@@ -101,3 +101,31 @@ preview at `/preview/fern-dental/` runs with an isolated browser origin.
 Run the eleven checks against an isolated database with the local model available on port 11434.
 
     node scripts/verify_deskwork.js
+
+## Personal workspace
+
+Open [Today](http://127.0.0.1:4381/#/overview) in the dashboard. The ten routes are overview, calendar, life, goals, sprints, clients, workflows, history, team and settings. Use the plus in the rail for Quick Add. The selected day controls personal logs. Jerry's natural-language logs use today and require confirmation. Client builds still require approval.
+
+- The first start seeds a profile, essentials, focus map and three daily DSA reminders. They are editable. Completing one occurrence leaves the other dates untouched. Drag a recurring block to move that occurrence only. Editing the repeating item in its form changes the series.
+- Meal estimates are editable. Enter actual portions and macros for foods without estimates. Targets are personal preferences. Missing logs do not count as observed zeroes.
+- The Look tab includes the original floral palette. Save a theme to keep the changes. Widgets can be reordered or hidden from Today.
+- The dashboard uses the existing workspace SQLite database. The widget, dashboard and workers run locally. Personal quick-log parsing and advice use local rules. Free Cloud Boost remains optional for planning.
+
+### Local recovery
+
+Use Settings → Backup & restore to create a full SQLite snapshot under the active data directory's snapshots folder. Treat snapshots as private. They can include credentials. These are local unencrypted files and do not include client folders, models, scripts or exported reports. Back those up separately.
+
+Restore personal data replaces only the personal tables after making a safety snapshot. Recover workspace creates a complete separate directory and leaves the current database active. To switch to a recovered copy, stop the original dashboard server first. Review the recovered workflow schedules and approvals before allowing normal use. In a fresh PowerShell session set DESKWORK_DATA to the recovered directory shown in Settings, then start the server.
+
+    $env:DESKWORK_DATA = 'D:\path\to\recovered-folder'
+    node server.mjs
+
+Close that session and use your original launcher to switch back.
+
+### Personal checks
+
+    node scripts/test_personal_os.mjs
+
+The optional Edge smoke suite uses a disposable workspace and requires a locally installed Playwright package and Microsoft Edge. It starts its own test server on port 4497. Override DESKWORK_SMOKE_PORT if that port is in use.
+
+    node scripts/smoke_personal_os.cjs
