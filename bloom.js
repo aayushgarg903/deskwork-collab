@@ -947,13 +947,38 @@
       )
       .join('');
   function weekBlock(x) {
-    if (x.item_type !== 'workout') return task(x);
+    const key = x.id + ':' + x.date_key;
+    const move = !x.session_id && !x.is_completed ? B('Move', 'movePlan', key) : '';
+    if (x.item_type !== 'workout') return taskRow(x, move);
     const action = x.session_id
       ? B('Edit session', 'edit', 'workouts:' + x.session_id)
       : x.date_key <= local()
-        ? B('Log session', 'logSession', x.id + ':' + x.date_key)
+        ? B('Log session', 'logSession', key)
         : '';
-    return taskRow({ ...x, title: 'Workout · ' + x.title }, action);
+    return taskRow({ ...x, title: 'Workout · ' + x.title }, action + move);
+  }
+  async function movePlan(id, day) {
+    const path = 'calendar/' + id + '/move';
+    const plan = await request(path + '?date=' + day);
+    drawer('Move ' + plan.title,
+      '<p>' + h([fmt(day), plan.start_time, plan.end_time].filter(Boolean).join(' · ')) +
+      '</p><small>Only this occurrence will move. The time stays the same.</small>' +
+      plan.choices.map(({ day: to, reason }) => reason
+        ? group(fmt(to), h(reason))
+        : group(B('Move to ' + fmt(to), 'confirmMove', JSON.stringify({
+            path, date_key: day, to, version: plan.version,
+          })))).join(''));
+  }
+  function dailyChecklist(day) {
+    const list = (kind, logs, key) => {
+      const done = new Set(logs.filter((x) => x.date_key === day).map((x) => x[key]));
+      return s[kind].map((x) =>
+        group(check(x.title, done.has(x.id), 'dailyCheck', kind + ':' + x.id + ':' + day)),
+      ).join('');
+    };
+    drawer('Checklist · ' + fmt(day),
+      (s.habits.length ? '<h3>Habits</h3>' + list('habits', s.habitLogs, 'habit_id') : '') +
+      (s.essentials.length ? '<h3>Essentials</h3>' + list('essentials', s.essentialLogs, 'essential_id') : ''));
   }
   function weekPlan() {
     const logged = sum(s.weekPlan, 'sessions');
@@ -985,6 +1010,9 @@
             B(fmt(day), 'date', day, day === d ? 'current' : ''),
             B('+ Task', 'planTask', day),
             B('+ Plan workout', 'planWorkout', day),
+            B(row.restDay ? 'Clear rest day' : 'Mark rest day', 'weekRest', day),
+            day <= local() && (s.habits.length || s.essentials.length)
+              ? B('Checklist', 'checklist', day) : '',
           ) +
           '<b>' + facts.join(' · ') + '</b>' +
           group(
@@ -1701,6 +1729,25 @@
             group(link('Life'), link('Settings')),
         );
         break;
+      case 'movePlan':
+        return movePlan(k, id);
+      case 'confirmMove': {
+        const { path, date_key, to, version } = JSON.parse(arg);
+        await request(path, 'POST', { date_key, to, version });
+        modal.close();
+        await changeDate(to);
+        return toast('Moved to ' + fmt(to));
+      }
+      case 'weekRest': {
+        const row = s.weekPlan.find((x) => x.day === arg);
+        return put('recovery', { date_key: arg, is_rest_day: +!row.restDay });
+      }
+      case 'checklist':
+        return dailyChecklist(arg);
+      case 'dailyCheck':
+        await write(k + '/' + id + '/toggle', { date_key: date });
+        if (modal.open && modal.contains(button)) dailyChecklist(date);
+        return;
       case 'logSession': {
         const block = s.calendar.find((x) => x.id === k && x.date_key === id);
         if (!block) return toast('Refresh the weekly plan');

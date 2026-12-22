@@ -376,6 +376,37 @@ export function personalOs(db, dir, work = () => ({})) {
   }
   // Stable per occurrence, including when the user reopens a calendar checkbox.
   const sessionKey = (block) => 'plan-' + block.id + '-' + block.date_key;
+  function moveOptions(id, from) {
+    const source = calendar(from).find((x) => x.id === id);
+    check(source && ['workout', 'task'].includes(source.item_type) && !source.is_completed,
+      'Choose an open task or workout');
+    const training = source.item_type === 'workout';
+    if (training)
+      check(!get('workouts', sessionKey(source)) &&
+        !(source.linked_ref && get('workouts', source.linked_ref)),
+        'A logged session cannot be moved here');
+
+    // Match the calendar grid's half-hour default. Untimed items have no time conflict.
+    const minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+    const end = (x) => x.end_time ? minutes(x.end_time) : minutes(x.start_time) + 30;
+    // A previously moved occurrence carries the original series ID.
+    const series = source.linked_ref || id;
+    const first = from < today() ? today() : plus(from, 1);
+    const choices = days(first, 7).map((day) => {
+      const blocks = calendar(day);
+      let reason = '';
+      if (training && get('recovery', day)?.is_rest_day) reason = 'Rest day';
+      else if (blocks.some((x) => x.id === series || x.linked_ref === series))
+        reason = 'Already scheduled';
+      else if (source.start_time && blocks.some((x) => x.start_time &&
+        minutes(x.start_time) < end(source) && minutes(source.start_time) < end(x)))
+        reason = 'Time conflict';
+      return { day, reason };
+    });
+    const { title, start_time, end_time, item_type, recurrence } = source;
+    return { title, start_time, end_time, choices,
+      version: JSON.stringify([title, start_time, end_time, item_type, recurrence, source.origin]) };
+  }
   function summary(d = today()) {
     const s = {
       date: d,
@@ -877,6 +908,17 @@ export function personalOs(db, dir, work = () => ({})) {
       );
     const id = key || body.id || q.get('id'),
       d = date(body.date_key || q.get('date') || today());
+    if (k === 'calendar' && action === 'move') {
+      if (method === 'GET') return moveOptions(id, d);
+      check(method === 'POST');
+      return atomic(() => {
+        const options = moveOptions(id, d);
+        check(body.version === options.version, 'Plan changed. Review the new schedule.');
+        const choice = options.choices.find((x) => x.day === body.to);
+        check(choice && !choice.reason, choice?.reason || 'Choose an available date');
+        return mutate('calendar', { occurrence: d }, choice.day, 'PUT', id);
+      });
+    }
     if (k === 'backup') {
       if (method === 'GET') {
         const files = snapshots();

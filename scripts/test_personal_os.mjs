@@ -305,3 +305,72 @@ test('Future and previously linked calendar blocks cannot generate extra logs', 
   await assert.rejects(call('workouts', { title: 'Bike', plan_id: block.id }));
   assert.equal(summary().workouts.length, 1);
 });
+test('Move one repeating workout without changing its series or recovery data', async (t) => {
+  const { call, app } = fixture(t);
+  const block = await call('calendar', {
+    title: 'Legs', item_type: 'workout', start_time: '06:00', end_time: '06:45',
+    recurrence: 'weekly', notes: 'Light', date_key: d,
+  });
+  const path = 'calendar/' + block.id + '/move';
+  const to = plus(d, 2);
+  await call('recovery', { date_key: plus(d, 1), is_rest_day: 1 }, 'PUT');
+  await call('recovery', { sleep_hours: 7, notes: 'Keep' }, 'PUT');
+  await call('recovery', { is_rest_day: 1 }, 'PUT');
+  const plan = await call(path + '?date=' + d);
+  assert.equal(plan.choices.length, 7);
+  assert.equal(plan.choices[0].reason, 'Rest day');
+  assert.equal(plan.choices[1].reason, '');
+  assert.equal(plan.choices[6].reason, 'Already scheduled');
+  const input = { date_key: d, to, version: plan.version };
+  const moved = await call(path, input);
+  assert.equal(moved.date_key, to);
+  assert.equal(moved.recurrence, 'none');
+  assert.equal(moved.start_time, '06:00');
+  assert.equal(moved.end_time, '06:45');
+  assert.equal(moved.notes, 'Light');
+  const secondMove = await call('calendar/' + moved.id + '/move?date=' + to);
+  assert.equal(secondMove.choices.find((x) => x.day === plus(d, 7)).reason,
+    'Already scheduled');
+  assert.ok(!app.calendar(d).some((x) => x.id === block.id));
+  assert.ok(app.calendar(plus(d, 7)).some((x) => x.id === block.id));
+  assert.equal(app.summary().restAdvice.sleep, 7);
+  assert.equal(app.summary().recovery.find((x) => x.date_key === d).notes, 'Keep');
+  await assert.rejects(call(path, input), /open task/);
+  assert.equal(app.calendar(to).filter((x) => x.title === 'Legs').length, 1);
+});
+test('Move checks dates and overlaps again on save, allowing back-to-back tasks', async (t) => {
+  const { call, app } = fixture(t);
+  const from = plus(d, -9);
+  const block = await call('calendar', {
+    title: 'Read', item_type: 'task', date_key: from, start_time: '06:00',
+  });
+  const path = 'calendar/' + block.id + '/move';
+  const plan = await call(path + '?date=' + from);
+  assert.equal(plan.choices[0].day, d);
+  const move = (to) => call(path, { date_key: from, to, version: plan.version });
+  await call('calendar', { title: 'Overlap', start_time: '06:29', item_type: 'event' });
+  await assert.rejects(move(d), /Time conflict/);
+  await assert.rejects(move(plus(d, 9)), /available date/);
+  assert.ok(app.calendar(from).some((x) => x.id === block.id));
+  const to = plus(d, 1);
+  await call('calendar', { title: 'After', start_time: '06:30', date_key: to });
+  await call('recovery', { date_key: to, is_rest_day: 1 }, 'PUT');
+  assert.equal((await move(to)).id, block.id);
+  assert.ok(app.calendar(to).some((x) => x.id === block.id));
+  await assert.rejects(move(to));
+});
+test('Stale edits, newly marked rest days and logged sessions block workout moves', async (t) => {
+  const { call } = fixture(t);
+  const block = await call('calendar', { title: 'Run', item_type: 'workout' });
+  const path = 'calendar/' + block.id + '/move';
+  const { version } = await call(path);
+  const to = plus(d, 1);
+  await call('recovery', { date_key: to, is_rest_day: 1 }, 'PUT');
+  await assert.rejects(call(path, { version, to }), /Rest day/);
+  await call('calendar', { id: block.id, title: 'Walk' }, 'PUT');
+  await assert.rejects(call(path, { version, to }), /Plan changed/);
+  await call('workouts', { title: 'Walk', plan_id: block.id });
+  await assert.rejects(call(path), /open task/);
+  await call('calendar/' + block.id + '/toggle', {});
+  await assert.rejects(call(path), /logged session/);
+});
