@@ -29,14 +29,62 @@ body[data-theme='Warm Paper Light'] {
   --ink: #30271e;
   color-scheme: light;
 }
+body[data-theme='Floral Glass'] {
+  --ink: #fff;
+  --sub: #f9f6ff;
+  --edge: #ffffff40;
+  --glass: linear-gradient(
+    125deg,
+    color-mix(in srgb, #ffffff40 var(--tint), transparent),
+    #ffffff0a
+  );
+  background:
+    radial-gradient(ellipse at top right, #ac8197, transparent 55%),
+    radial-gradient(ellipse at bottom left, #a6798d, transparent 53%),
+    linear-gradient(130deg, #646997, #45476e);
+  background-attachment: fixed;
+}
+body[data-theme='Floral Glass'] #rail {
+  background: #39375a66;
+  backdrop-filter: blur(var(--blur));
+}
+body[data-theme='Floral Glass'] #top b::before {
+  content: '';
+  display: inline-block;
+  width: 38px;
+  height: 38px;
+  margin-right: 8px;
+  vertical-align: middle;
+  background: url('/wreath.png') center / contain no-repeat;
+}
+body[data-theme='Floral Glass'] .orb {
+  position: relative;
+}
+body[data-theme='Floral Glass'] .orb::after {
+  content: '';
+  position: absolute;
+  inset: -18px;
+  background: url('/wreath.png') center / contain no-repeat;
+  pointer-events: none;
+}
+body[data-theme='Floral Glass'] :is(#rail, #top, #os) .current,
+body[data-theme='Floral Glass'] #jerry {
+  background: linear-gradient(115deg, #edd1e2, var(--accent));
+  color: var(--bg);
+}
+body[data-theme='Floral Glass'] dialog {
+  background:
+    linear-gradient(150deg, #796583ee, #414567f5),
+    url('/wreath.png') top -160px right -140px / 380px no-repeat;
+}
 body[data-theme='Floral Glass']:before {
   content: '';
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: -1;
-  background: url('/wreath.png') right -16vw bottom -20vw/55vw auto no-repeat;
-  opacity: 0.58;
+  background: url('/wreath.png') right -20vw bottom -24vw/60vw auto no-repeat;
+  opacity: 0.36;
 }
 body.expanded {
   --rail: 194px;

@@ -364,6 +364,7 @@
       '</div>'
     );
   }
+  const defaultTheme = 'Floral Glass';
   const themes = {
     'Obsidian Emerald': ['#071711', '#143429', '#80f3b7'],
     'Indigo Night Glass': ['#10122a', '#293563', '#aebfff'],
@@ -371,12 +372,12 @@
     'Warm Paper Light': ['#f2e9d9', '#fffaf1', '#865432'],
     'Emberwell Charcoal': ['#191716', '#432f27', '#ffb484'],
     'Midnight Slate': ['#101d28', '#253c4c', '#85dbf6'],
-    'Floral Glass': ['#39395f', '#875d79', '#ffe1dc'],
+    'Floral Glass': ['#39364e', '#646997', '#ffe0d6'],
   };
   function applyLook(l) {
     const name = Object.hasOwn(themes, l.theme)
       ? l.theme
-      : Object.keys(themes)[0];
+      : defaultTheme;
     const [bg, panel, accent] = themes[name];
     document.body.dataset.theme = name;
     for (const [key, val] of Object.entries({
@@ -450,7 +451,7 @@
                       .join('')}</div>` +
                       input(
                         'theme',
-                        l.theme || Object.keys(themes)[0],
+                        l.theme || defaultTheme,
                         'hidden',
                       ) +
                       input('accent', l.accent, 'hidden') +
