@@ -218,3 +218,38 @@ test('Dragging one recurring block preserves the rest of the series', async (t) 
   assert.equal(items.find((x) => x.id === first.id).start_time, '11:30');
   assert.equal(items.find((x) => x.linked_ref === first.id).end_time, '10:45');
 });
+test('Weekly planner separates recurring plans, completed blocks and logged workouts', async (t) => {
+  const { app, call } = fixture(t);
+  const date_key = '2026-12-28';
+  const plan = () => app.summary('2027-01-01').weekPlan;
+  assert.equal(plan().length, 7);
+  assert.equal(plan()[6].day, '2027-01-03');
+  const block = await call('calendar', {
+    title: 'Train', item_type: 'workout', recurrence: 'daily', date_key,
+  });
+  await call('calendar', { title: 'Pack', item_type: 'task', date_key });
+  await call('workouts', { title: 'Walk', schedule: '08:00', date_key });
+  assert.equal(plan()[0].openTasks, 1);
+  assert.equal(plan()[0].sessions, 1);
+  assert.equal(plan()[0].planned, 1);
+  await call('calendar/' + block.id + '/toggle', { date_key });
+  assert.equal(plan()[0].planned, 0);
+  assert.equal(plan()[1].planned, 1);
+  assert.equal(plan()[1].sessions, 0);
+  assert.equal(app.summary('2027-01-04').weekPlan[0].sessions, 0);
+});
+test('Week distinguishes absent logs from recorded sleep, rest and habit check-ins', async (t) => {
+  const { call, summary } = fixture(t);
+  const day = () => summary().weekPlan.find((row) => row.day === d);
+  assert.equal(day().sleep, null);
+  assert.equal(day().habitsDone, null);
+  await call('recovery', { sleep_hours: 0, is_rest_day: 1 }, 'PUT');
+  const habit = await call('habits', { title: 'Walk' });
+  const toggle = () => call('habits/' + habit.id + '/toggle', { date_key: d });
+  await toggle();
+  assert.equal(day().habitsDone, 1);
+  assert.equal(day().sleep, 0);
+  assert.equal(day().restDay, true);
+  await toggle();
+  assert.equal(day().habitsDone, null);
+});

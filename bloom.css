@@ -791,3 +791,11 @@ body[data-route] .tile > h2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+#os .week-day {
+  margin-top: 1rem;
+  padding: 1rem 0 0;
+  border-top: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 16%, transparent);
+  overflow-wrap: anywhere;
+}

@@ -396,6 +396,22 @@ export function personalOs(db, dir, work = () => ({})) {
     s.nights = days(plus(d, -6), 7);
     s.calendar = calendar(d, 'week');
     s.month = calendar(d, 'month');
+    // Use expanded occurrences so a moved or completed series affects only its day.
+    s.weekPlan = s.week.map((day) => {
+      const forDay = (x) => x.date_key === day;
+      const blocks = s.calendar.filter(forDay);
+      const recovery = s.recovery.find(forDay);
+      const sessions = s.workouts.filter(forDay);
+      return {
+        day,
+        openTasks: blocks.filter((x) => x.item_type === 'task' && !x.is_completed).length,
+        planned: blocks.filter((x) => x.item_type === 'workout' && !x.is_completed).length,
+        sessions: sessions.length,
+        habitsDone: s.habitLogs.filter(forDay).length || null,
+        sleep: recovery?.sleep_hours ?? null,
+        restDay: !!recovery?.is_rest_day,
+      };
+    });
     const on = (k) => s[k].filter((r) => r.date_key === d),
       p = s.profile;
     const sum = (k, c) => on(k).reduce((n, r) => n + (r[c] || 0), 0);
